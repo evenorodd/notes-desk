@@ -4,8 +4,7 @@ gathers inputs and stores results.
 
 Calibration, in two steps (README.md, "Model values"):
   1. One credit spread per bank, from its notes that barely depend on
-     volatility: protected notes, and buffered notes on an index paid only at
-     maturity ("anchors"). Each anchor's spread is solved so it matches its
+     volatility: principal-protected notes ("anchors"). Each anchor's spread is solved so it matches its
      estimated value; the bank's spread is their median.
   2. With the bank's spread fixed, each note is solved for the volatility that
      matches its estimated value on the trade date: the issuer-implied
@@ -34,9 +33,11 @@ from .textable import table
 DIVIDENDS_CSV = NOTES_DIR / "dividend_yields.csv"
 ESTIMATES_CSV = NOTES_DIR / "estimated_values.csv"
 RATES_STALE_DAYS = 10        # use the latest Treasury curve within this many days
-MODEL = "issuer spread + implied vol"
+MODEL = "issuer spread (protected notes) + implied vol"
 INDEXES = {"SPX", "NDX", "RTY"}
-SPREAD_BAND = (-0.0025, 0.025)   # a bank spread outside -25..+250 bp isn't believable
+# A bank spread outside this range isn't believable. A little below Treasuries
+# is normal: banks fund and hedge off swap rates, which sit below them.
+SPREAD_BAND = (-0.005, 0.025)
 
 
 def ensure_tables(conn):
@@ -189,8 +190,10 @@ class Inputs:
 
 def is_anchor(n, schedule):
     """Notes whose value barely depends on volatility, so their estimated value
-    pins down the bank's spread: paid only at maturity, on an index."""
-    return pricing.maturity_only(n, schedule) and n["index_code"] in INDEXES
+    pins down the bank's spread: principal-protected notes. (Buffered notes are
+    short a put at the buffer: on real data they move $4-5 per volatility
+    point, as much as income notes, so they can't separate the two.)"""
+    return n["note_type"] == "protected" and pricing.maturity_only(n, schedule)
 
 
 def issuer_spreads(conn, inputs, traded):
@@ -381,7 +384,7 @@ def price_command(run_date=None, all_nights=False):
         banks = db.rows(conn, """select i.name, round(s.spread * 10000), s.anchors, s.source, coalesce(s.flag, '')
                                  from issuer_spreads s join issuers i using (issuer_id) order by 1""")
         if banks:
-            print("\nEach bank's spread (from its protected and buffered index notes):")
+            print("\nEach bank's spread (from its protected notes; banks with none take their median):")
             print(table(["bank", "spread_bp", "notes_used", "from", "check"], [list(r) for r in banks]))
             if len(rows) > 15:
                 print(f"... and {len(rows) - 15} more (all of them are on the website and in the notes CSV).")

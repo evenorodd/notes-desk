@@ -212,8 +212,8 @@ def get_note(conn, cusip, date=None):
             model = {k: v for k, v in m[0].items() if v is not None}
             model["what_it_is"] = ("Model value: expected payout under standard option-pricing assumptions, "
                                    "discounted at the issuer's rate. Calibrated to the issuer's estimated value on "
-                                   "the trade date: one spread per bank (from its protected and buffered index "
-                                   "notes), and each other note's volatility = the market's + the gap the issuer "
+                                   "the trade date: one spread per bank (from its protected notes, or the "
+                                   "protected notes' median), and each other note's volatility = the market's + the gap the issuer "
                                    "used. Not a dealer bid.")
     return {"night": d.isoformat(), "terms": terms,
             "status": status[0] if status else None, "model_value": model,

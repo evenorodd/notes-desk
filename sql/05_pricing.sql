@@ -54,7 +54,7 @@ create table if not exists index_vols (
 );
 
 -- One credit spread per bank, from its notes that barely depend on
--- volatility (protected, and buffered notes on an index paid at maturity).
+-- volatility (principal-protected notes); banks with none take their median.
 create table if not exists issuer_spreads (
     issuer_id  int primary key references issuers on delete cascade,
     spread     numeric not null,

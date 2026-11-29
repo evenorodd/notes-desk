@@ -711,7 +711,7 @@ def model_value_panel(n, val, vhist, cal, d):
             vol_text = (f"{pct(vol, places=1)} = the market's {pct(market_vol, places=1)} "
                         f"{'+' if gap >= 0 else '−'} {abs(gap) * 100:.1f} points from {bank}'s own pricing"
                         if market_vol is not None else pct(vol, places=1))
-            spread_text = f"{float(spread) * 10000:,.0f} bp, {bank}'s (from its protected and buffered index notes)"
+            spread_text = f"{float(spread) * 10000:,.0f} bp, {bank}'s (from protected notes, which barely depend on volatility)"
         if cal and cal[6]:
             vol_text += f' {chip("check", "warn")} <span class="note">{esc(cal[6])}</span>'
         rows = [("Moves per 1% in " + esc(n["index_code"]), f"{money(delta, True)} per $1,000" if delta is not None else "—"),
@@ -895,8 +895,8 @@ Treasury rate plus a <b>spread</b>.</p>
 thousands of price paths and applying the note's rules on each check date.</p>
 <p><b>Calibrated to each issuer's own numbers, in two steps.</b> Every filing states the issuer's
 <b>estimated value</b> on the trade date. (1) Each bank's <b>spread</b> comes from its notes whose value barely
-depends on volatility (protected notes, and buffered notes on an index): each is solved for the spread that
-matches its estimated value, and the bank's spread is their median. (2) Every other note takes its bank's spread
+depends on volatility, its principal-protected notes: each is solved for the spread that matches its
+estimated value, and the bank's spread is their median (a bank with none takes the median of all of them). (2) Every other note takes its bank's spread
 and is solved for the <b>volatility</b> that matches its estimated value: what the bank effectively used. Its gap
 to the market's volatility that day is kept and added to the market's volatility every night after.</p>
 <p><b>Market volatility:</b> VIX, VXN and RVX (the option market's own, from Cboe via FRED) for the S&amp;P 500,
@@ -1004,7 +1004,9 @@ has the full working.</p></div></div></div></div>"""
 </div></div>
 <div class="panel"><h2>Each bank's spread</h2>
 <p class="note">Over Treasuries, in basis points (100 bp = 1% a year): the median of the spreads that make the bank's
-protected and buffered index notes match their estimated values. Outside −25 to +250 bp is marked <b>check</b>.</p>
+protected notes match their estimated values (the median, so one unusual note can't drag it; each protected note
+keeps its own); a bank with none takes the median of all of them. Outside −50 to
++250 bp is marked <b>check</b> (a little below Treasuries is normal: banks fund and hedge off swap rates).</p>
 {table_html(["Bank", "Spread (bp)", "Notes used", "From", "Check"], brows, numeric={1, 2}) if brows else '<p class="empty">Not calibrated yet.</p>'}</div>
 <div class="panel"><h2>Each note</h2>
 <p class="note">On the trade date: the market's volatility for the note (with skew), and the volatility at which the

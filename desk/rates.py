@@ -116,7 +116,7 @@ def rates_for_year(year):
     problems = []
     for name, url, parse in (("Treasury", TREASURY_URL, parse_treasury), ("FRED", FRED_URL, parse_fred)):
         try:
-            rows = parse(_get(url.format(year=year)))
+            rows = [r for r in parse(_get(url.format(year=year))) if r[0].year == year]
             if rows:
                 return rows, name
             problems.append(f"{name}: no rates in the download")
@@ -145,6 +145,7 @@ def fetch_vols(years, quiet=False):
             rows = parse_fred(_get(FRED_VOL_URL.format(year=year)), FRED_VOL_SERIES)
         except ValueError as e:
             raise DeskError(f"Couldn't download the volatility indexes for {year}: {e}")
+        rows = [r for r in rows if r[0].year == year]   # FRED may send its whole history
         if not rows:
             raise DeskError(f"No volatility index values for {year} in the download.")
         rows.sort()

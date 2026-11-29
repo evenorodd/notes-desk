@@ -81,7 +81,7 @@ Run `python3 notes_desk.py COMMAND -h` to see a command's options (for example,
 
 **5. Pricing (written after the nightly job; see README.md, "Model values")**
 - `treasury_rates`: Treasury yields by maturity, each day
-- `issuer_spreads`: each bank's spread over Treasuries, from its protected and buffered index notes
+- `issuer_spreads`: each bank's spread over Treasuries, from its principal-protected notes
 - `note_calibrations`: each note's spread and issuer-implied volatility, solved on its trade date to match the issuer's estimated value
 - `index_vols`: VIX, VXN and RVX, each day
 - `note_valuations`: each note's model value each night, with how it moves per 1% and per volatility point
@@ -107,8 +107,8 @@ into its payout, so its value is:
 3. **Average, then discount.** A dollar later is worth less than a dollar now.
 4. **Match the bank's own numbers.** Each filing states the bank's estimated
    value on the trade date (e.g. $966.85 per $1,000). Each bank's spread is set
-   from its notes that barely depend on volatility (protected, and buffered
-   notes on an index); then each other note is solved for the volatility that
+   from its notes that barely depend on volatility (principal-protected notes);
+   then each other note is solved for the volatility that
    makes it match, and that gap to the market's volatility is kept. So the
    model agrees with the bank on day one, and moves each night the way the
    bank's own method would.

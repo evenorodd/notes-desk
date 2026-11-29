@@ -799,17 +799,26 @@ the trade date (below $1,000, because it includes the bank's fees and costs).
 One number can't pin down two unknowns, so each is set by the notes that reveal
 it (`calibrate` in `desk/valuation.py`):
 
-1. **Each bank's spread, from its "anchor" notes:** protected notes, and
-   buffered notes on an index paid only at maturity. Their value barely depends
-   on volatility, so the spread is what explains their estimated value. Each is
+1. **Each bank's spread, from its "anchor" notes:** its principal-protected
+   notes. Their value barely depends on volatility (about $1 per volatility
+   point), so the spread is what explains their estimated value. (Buffered
+   notes looked like candidates, but on real data they move $4–5 per point, as
+   much as income notes: they're short a put at the buffer.) Each is
    solved for the spread that matches it (at the market's volatility), and the
    bank's spread is the median. For a note paid only at maturity there's a
    formula:
    ```
    spread = ln(average payout × e^−(Treasury rate × years) / estimated value) / years
    ```
-   A bank with no anchor notes takes the median across all banks. A spread
-   outside −25 to +250 bp is marked **check** on the Pricing page.
+   The median, not the average, so one unusual note can't drag it. Each
+   protected note keeps its own spread for its own valuation; the median is
+   for the bank's other notes. Only notes already traded count, so when a bank
+   issues another protected note its spread can shift, and its other notes are
+   recalibrated at the new one. A bank with no protected notes takes the median
+   across all of them (in this book only Morgan Stanley and Goldman issue
+   them). A spread outside −50 to +250 bp is marked **check** on the Pricing
+   page. (A little below Treasuries is normal: banks fund and hedge off swap
+   rates, which sit below them.)
 2. **Each other note's volatility:** with its bank's spread fixed, the note is
    solved for the volatility that makes the model match its estimated value
    (`solve_vol`): what the bank effectively used. Its **gap** to the market's
