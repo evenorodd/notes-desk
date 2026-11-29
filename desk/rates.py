@@ -34,6 +34,15 @@ FRED_URL = os.environ.get(
     + "&cosd={year}-01-01&coed={year}-12-31")
 RATE_COLUMNS = ["rate_date", "tenor_years", "yield"]
 
+# The option market's own volatility for the three indexes (Cboe's VIX, VXN
+# and RVX: 30-day, at the money), daily on FRED.
+FRED_VOL_SERIES = {"VIXCLS": "SPX", "VXNCLS": "NDX", "RVXCLS": "RTY"}
+FRED_VOL_URL = os.environ.get(
+    "NOTES_DESK_VOLS_URL",
+    "https://fred.stlouisfed.org/graph/fredgraph.csv?id=" + ",".join(FRED_VOL_SERIES)
+    + "&cosd={year}-01-01&coed={year}-12-31")
+VOL_COLUMNS = ["vol_date", "index_code", "vol"]
+
 
 def _get(url):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (notes_desk)"})
@@ -84,11 +93,14 @@ def parse_treasury(text):
     return out
 
 
-def parse_fred(text):
+def parse_fred(text, series=None):
+    """[(date, key, value as a decimal)] from FRED's CSV; `series` maps each
+    series name to its key (by default the Treasury maturities in years)."""
+    series = series or FRED_SERIES
     rows = list(csv.reader(io.StringIO(text)))
     if not rows or rows[0][0].strip().lower() not in ("date", "observation_date"):
         raise ValueError("not the FRED CSV format")
-    tenors = [FRED_SERIES.get(h.strip()) for h in rows[0]]
+    tenors = [series.get(h.strip()) for h in rows[0]]
     out = []
     for r in rows[1:]:
         if not r or not r[0].strip():
@@ -96,7 +108,7 @@ def parse_fred(text):
         d = _date(r[0])
         for t, v in zip(tenors, r):
             if t is not None and v.strip() not in ("", "."):
-                out.append((d, round(t, 4), round(float(v) / 100, 6)))
+                out.append((d, round(t, 4) if isinstance(t, float) else t, round(float(v) / 100, 6)))
     return out
 
 
@@ -124,6 +136,27 @@ def fetch_rates(years, quiet=False):
         if not quiet:
             days = len({d for d, _, _ in rows})
             print(f"{path.name}: {days} days of Treasury rates (from {source}, latest {rows[-1][0]})")
+
+
+def fetch_vols(years, quiet=False):
+    """VIX, VXN and RVX for each year into feeds/vols_YEAR.csv (replacing it)."""
+    for year in years:
+        try:
+            rows = parse_fred(_get(FRED_VOL_URL.format(year=year)), FRED_VOL_SERIES)
+        except ValueError as e:
+            raise DeskError(f"Couldn't download the volatility indexes for {year}: {e}")
+        if not rows:
+            raise DeskError(f"No volatility index values for {year} in the download.")
+        rows.sort()
+        path = FEEDS_DIR / f"vols_{year}.csv"
+        csvfiles.write_rows(path, VOL_COLUMNS, [[d, c, v] for d, c, v in rows])
+        if not quiet:
+            print(f"{path.name}: {len({d for d, _, _ in rows})} days of VIX/VXN/RVX (latest {rows[-1][0]})")
+
+
+def read_vol_file(path):
+    with open(path, newline="", encoding="utf-8") as fh:
+        return [(_date(r["vol_date"]), r["index_code"].strip(), float(r["vol"])) for r in csv.DictReader(fh)]
 
 
 def read_rate_file(path):

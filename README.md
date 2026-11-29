@@ -702,10 +702,11 @@ at the bank's borrowing rate: the Treasury rate plus a spread.
 - Notes paid only at maturity (buffered, protected) are valued exactly.
 - Notes with coupons or calls (income notes, callable buffered notes) are valued
   by Monte Carlo: 20,000 simulated paths, checked on each coupon and call date.
-- Each note's **spread** is solved once, on its trade date, so the model matches
-  the **estimated value** the issuer published in its filing
-  (`real_notes/estimated_values.csv`, with each filing's own words). From then
-  on the model answers: what would the issuer's own method say today?
+- It's **calibrated** to the **estimated value** each issuer published in its
+  filing (`real_notes/estimated_values.csv`, with each filing's own words): one
+  spread per bank, and each note's volatility, so the model matches the issuer
+  on the trade date. From then on it answers: what would the issuer's own
+  method say today? (See "Calibration" below.)
 - It also gives how the value moves per 1% move in the underlier (delta) and
   per volatility point (vega).
 
@@ -765,7 +766,8 @@ so the app simulates it (`simulate_cashflows` in `desk/pricing.py`):
 3. **Discount each payment** from its date at the Treasury rate plus the spread,
    add up each path, and **average the 20,000 paths**.
 4. **The ± figure** is the simulation's standard error: how far the average
-   could be from the exact answer. About $1–2 per $1,000 with 20,000 paths.
+   could be from the exact answer. Each path and its mirror image count as one
+   sample. About $1–2 per $1,000 with 20,000 paths.
 
 **Example:** an income note, start 100, coupons of 12% a year paid quarterly
 ($30) at or above 70%, with memory; callable quarterly from month 6 at 100%; 60%
@@ -783,25 +785,60 @@ barrier at maturity; 2 years, on a stock with 40% volatility.
 | Called early | 69.8% | $1,051.67 |
 | Reaches maturity, $1,000 back | 13.8% | $1,117.97 |
 | Reaches maturity below the barrier | 16.5% | $484.18 |
-| **Model value** | | **$967.24 (± $1.59)** |
+| **Model value** | | **$967.24 (± $1.50)** |
 
 Volatility matters a lot here: the same note is worth $1,040.57 at 25%
 volatility and $899.19 at 55%.
 
-### The spread
+### Calibration: the bank's spread and each note's volatility
 
-Each filing states the issuer's estimated value on the trade date, below $1,000
-because it includes the bank's fees and costs. The spread is solved so the
-model gives exactly that value that day, then kept for the note's life
-(`solve_spread`). For a note paid only at maturity, there's a formula:
+Two inputs matter most and neither can be looked up: the bank's **spread**
+(the extra rate for its credit) and the **volatility** the bank used. Each
+filing gives one number to check against: the issuer's **estimated value** on
+the trade date (below $1,000, because it includes the bank's fees and costs).
+One number can't pin down two unknowns, so each is set by the notes that reveal
+it (`calibrate` in `desk/valuation.py`):
 
-```
-spread = ln(average payout × e^−(Treasury rate × years) / estimated value) / years
-```
+1. **Each bank's spread, from its "anchor" notes:** protected notes, and
+   buffered notes on an index paid only at maturity. Their value barely depends
+   on volatility, so the spread is what explains their estimated value. Each is
+   solved for the spread that matches it (at the market's volatility), and the
+   bank's spread is the median. For a note paid only at maturity there's a
+   formula:
+   ```
+   spread = ln(average payout × e^−(Treasury rate × years) / estimated value) / years
+   ```
+   A bank with no anchor notes takes the median across all banks. A spread
+   outside −25 to +250 bp is marked **check** on the Pricing page.
+2. **Each other note's volatility:** with its bank's spread fixed, the note is
+   solved for the volatility that makes the model match its estimated value
+   (`solve_vol`): what the bank effectively used. Its **gap** to the market's
+   volatility that day is kept, and every night after, the note's volatility
+   is the market's volatility plus that gap. Anchor notes keep their own spread
+   and use the market's volatility as it is.
 
-For simulated notes the app finds it by trial (bisection) on the same 20,000
-paths. If no spread between −10% and +50% matches, the volatility is far from
-what the issuer used, and the note borrows its issuer's average spread instead.
+Why not solve one spread per note? Income notes are far more sensitive to
+volatility than to the spread, so with a volatility that's off, a per-note
+spread soaks up the error (we saw +554 and −345 bp) and freezes it for the
+note's life. Splitting the two keeps each number meaningful: spreads that look
+like bank credit, and volatilities you can compare with the market's.
+
+**The market's volatility** for a note, on any date:
+
+- **Indexes:** the option market's own, at the money: VIX for the S&P 500, VXN
+  for the Nasdaq-100, RVX for the Russell 2000 (Cboe, from FRED).
+- **Single stocks:** their own daily moves over the past year, with recent
+  weeks weighted most (an exponentially weighted average; a weight of 0.97 on
+  the day before, so about a month's half-life), so a calm year followed by a
+  wild month counts as wild.
+- **Plus skew:** protection far below today's level costs more volatility in
+  the option market. These notes have effectively sold protection at their
+  barrier or buffer, so 4 points are added per 10% that level sits below
+  today's price for indexes, 2 for stocks. A fixed, simple assumption.
+
+If no volatility between 2% and 200% matches a note's estimated value, or its
+filing gives none, the note uses the market's volatility unadjusted and is
+marked **check**, with the reason on its page.
 
 **Inputs**, all plain files:
 
@@ -809,11 +846,12 @@ what the issuer used, and the note borrows its issuer's average spread instead.
 |---|---|---|
 | `feeds/rates_YEAR.csv` | Treasury par yields, every maturity, every day | US Treasury (FRED as a fallback): `fetch-rates` |
 | `feeds/history_YEAR.csv` | A year of closes before the book starts, for volatility on early trade dates | Yahoo: `fetch-history` |
+| `feeds/vols_YEAR.csv` | VIX, VXN and RVX, every day | FRED: `fetch-vols` |
 | `real_notes/dividend_yields.csv` | Expected dividend yield per underlier | Approximate; edit as needed |
 | `real_notes/estimated_values.csv` | The issuer's estimated value on each trade date | Each note's 424B2 filing |
 
-**First time** (once; it downloads the history and rates, then prices every
-night that has run):
+**First time** (once; it downloads the history, rates and volatility indexes,
+then calibrates and prices every night that has run):
 
 ```bash
 python3 notes_desk.py pricing-setup
@@ -822,25 +860,27 @@ python3 notes_desk.py pricing-setup
 With Docker: `docker compose exec app python3 notes_desk.py pricing-setup`.
 Then commit the new files in `feeds/` so other copies get them too. After that,
 `nightly`, `catch-up` and `backfill` price each night themselves, and update the
-current year's rates. To reprice by hand: `python3 notes_desk.py price` (the
+current year's rates and volatility indexes. To reprice by hand: `python3 notes_desk.py price` (the
 latest night) or `price --all`.
 
 **Limits, worth knowing:**
 
-- Volatility is measured from the past year's prices: one number per underlier.
-  An issuer uses option-market (implied) volatility, which varies by level and
-  maturity. Income notes are very sensitive to it, so where the two differ, the
-  calibrated spread absorbs the gap; the Pricing page marks spreads below −0.5%
-  or above 3% with **check**. Implied volatility is the natural next step.
+- One volatility per note, where an issuer uses a full surface that varies by
+  level and maturity; the skew allowance is a fixed assumption, and VIX-style
+  indexes are 30-day volatility, applied to notes of every length. The gap
+  calibrated on the trade date absorbs most of the difference, but assumes the
+  bank's volatility moves with the market's.
+- Single stocks have no free implied-volatility source, so theirs comes from
+  recent prices.
 - Dividend yields are approximate.
 - Smaller simplifications: coupons are discounted from their check date (the
-  payment comes a few days later), Treasury par yields are used as zero rates,
-  and each note's spread stays as it was on the trade date.
+  payment comes a few days later), Treasury par yields are used as zero rates
+  (a few basis points), and each spread stays as it was on the trade date.
 - 46661PYC5's estimated value is the midpoint of the range in its preliminary
   filing ($976.30 to $986.30); the final filing would have the exact figure.
 - A model value is not a price anyone will pay: a dealer's bid is usually lower.
 - One note, 06749LZG4, has no estimated value: its `source_url` points to a
-  filing for a different CUSIP. It uses Barclays' average spread until fixed.
+  filing for a different CUSIP. It uses the market's volatility until fixed.
 
 ## Filling in history (`backfill`)
 

@@ -1,6 +1,16 @@
-"""Model values in the database: loads the inputs, calibrates each note's
-spread once, and values every note in the book for a night. The maths is in
-pricing.py; this file only gathers inputs and stores results.
+"""Model values in the database: loads the inputs, calibrates, and values every
+note in the book for a night. The maths is in pricing.py; this file only
+gathers inputs and stores results.
+
+Calibration, in two steps (README.md, "Model values"):
+  1. One credit spread per bank, from its notes that barely depend on
+     volatility: protected notes, and buffered notes on an index paid only at
+     maturity ("anchors"). Each anchor's spread is solved so it matches its
+     estimated value; the bank's spread is their median.
+  2. With the bank's spread fixed, each note is solved for the volatility that
+     matches its estimated value on the trade date: the issuer-implied
+     volatility. Its gap to the market's volatility that day is kept, and
+     added to the market's volatility every night after.
 
     python3 notes_desk.py price 2026-11-25     value one night (normally done by nightly)
     python3 notes_desk.py price --all          value every night that has run
@@ -8,6 +18,7 @@ pricing.py; this file only gathers inputs and stores results.
 Inputs, all plain files you can check:
   feeds/rates_YEAR.csv              Treasury par yields (fetch-rates)
   feeds/history_YEAR.csv            closes before the book starts (fetch-history), for volatility
+  feeds/vols_YEAR.csv               VIX, VXN and RVX: the market's volatility for SPX, NDX, RTY (fetch-vols)
   real_notes/dividend_yields.csv    expected dividend yield per underlier (approximate)
   real_notes/estimated_values.csv   each issuer's estimated value on the trade date, from its filing
 """
@@ -23,6 +34,9 @@ from .textable import table
 DIVIDENDS_CSV = NOTES_DIR / "dividend_yields.csv"
 ESTIMATES_CSV = NOTES_DIR / "estimated_values.csv"
 RATES_STALE_DAYS = 10        # use the latest Treasury curve within this many days
+MODEL = "issuer spread + implied vol"
+INDEXES = {"SPX", "NDX", "RTY"}
+SPREAD_BAND = (-0.0025, 0.025)   # a bank spread outside -25..+250 bp isn't believable
 
 
 def ensure_tables(conn):
@@ -50,6 +64,12 @@ def load_inputs(conn):
             db.run_many(conn, """insert into treasury_rates (rate_date, tenor_years, yield) values (%s, %s, %s)
                                  on conflict (rate_date, tenor_years) do update set yield = excluded.yield""",
                         read_rate_file(path))
+    from .rates import read_vol_file
+    for path in sorted(FEEDS_DIR.glob("vols_*.csv")):
+        if _changed(conn, path):
+            db.run_many(conn, """insert into index_vols (vol_date, index_code, vol) values (%s, %s, %s)
+                                 on conflict (vol_date, index_code) do update set vol = excluded.vol""",
+                        read_vol_file(path))
     known = {r[0] for r in db.rows(conn, "select index_code from indices")}
     for path in sorted(FEEDS_DIR.glob("history_*.csv")):
         if _changed(conn, path):
@@ -78,6 +98,10 @@ class Inputs:
                                                 where table_name = 'notes' order by ordinal_position""")]
         self.notes = {r[0]: dict(zip(cols, r)) for r in db.rows(conn, f"select {', '.join(cols)} from notes")}
         self.issuer = dict(db.rows(conn, "select n.note_id, i.name from notes n join issuers i using (issuer_id)"))
+        ivols = collections.defaultdict(list)
+        for d, code, v in db.rows(conn, "select vol_date, index_code, vol from index_vols order by 1"):
+            ivols[code].append((d, float(v)))
+        self.index_vols = ivols
         sched = collections.defaultdict(lambda: collections.defaultdict(set))
         for nid, d, kind in db.rows(conn, "select note_id, obs_date, kind from observation_dates"):
             sched[nid][d].add(kind)
@@ -114,18 +138,34 @@ class Inputs:
         s = self.closes_upto(code, d)
         return s[-1][1] if s and s[-1][0] == d else None
 
-    def vol(self, code, d):
-        return pricing.realized_vol(self.closes_upto(code, d))
+    def atm_vol(self, code, d):
+        """The market's at-the-money volatility for an underlier on date d, and
+        where it came from: the volatility index (VIX, VXN, RVX) for the three
+        indexes when there's one within a week, otherwise the recent-weighted
+        volatility of its own prices."""
+        import bisect
+        if code in INDEXES:
+            s = self.index_vols.get(code, [])
+            i = bisect.bisect_right(s, (d, float("inf"))) - 1
+            if i >= 0 and (d - s[i][0]).days <= 7:
+                return s[i][1], {"SPX": "VIX", "NDX": "VXN", "RTY": "RVX"}[code]
+        v = pricing.ewma_vol(self.closes_upto(code, d))
+        return v, "recent prices"
 
-    def market(self, note, d, spot):
-        """A Market for this note on date d, or the reason there isn't one."""
+    def market(self, note, d, spot, offset=0.0):
+        """A Market for this note on date d, or the reason there isn't one. Its
+        volatility = the market's at-the-money volatility, plus the skew at the
+        note's protection level, plus the note's issuer-implied gap (offset)."""
         curve = self.curve(d)
         if curve is None:
             return None, f"no Treasury rates within {RATES_STALE_DAYS} days of {d} (run fetch-rates)"
-        vol = self.vol(note["index_code"], d)
-        if vol is None:
+        atm, source = self.atm_vol(note["index_code"], d)
+        if atm is None:
             return None, f"not enough {note['index_code']} price history before {d} for volatility (run fetch-history)"
-        return pricing.Market(d, spot, vol, self.dividends.get(note["index_code"], 0.0), curve), None
+        market_vol = pricing.skewed_vol(note, atm, spot, note["index_code"] in INDEXES)
+        mkt = pricing.Market(d, spot, max(0.01, market_vol + offset), self.dividends.get(note["index_code"], 0.0), curve)
+        mkt.market_vol, mkt.vol_source = market_vol, source
+        return mkt, None
 
     def missed_coupons(self, note, d):
         """Memory notes: coupons missed since the last one paid, as of date d."""
@@ -147,56 +187,102 @@ class Inputs:
         return owed
 
 
-def calibrate(conn, inputs, upto):
-    """Solves the spread, on its trade date, of each note traded by `upto`
-    that isn't calibrated yet. (Waiting until then matters: the volatility
-    on the trade date needs the closes up to it.) Notes whose filing gives no
-    estimated value get their issuer's average spread (or the book's), marked
-    as such. Returns problems, one line per note."""
-    done = {r[0] for r in db.rows(conn, "select note_id from note_calibrations")}
-    todo = [n for nid, n in inputs.notes.items() if nid not in done and n["trade_date"] <= upto]
-    problems, fallback = [], []
-    for n in sorted(todo, key=lambda n: n["trade_date"]):
+def is_anchor(n, schedule):
+    """Notes whose value barely depends on volatility, so their estimated value
+    pins down the bank's spread: paid only at maturity, on an index."""
+    return pricing.maturity_only(n, schedule) and n["index_code"] in INDEXES
+
+
+def issuer_spreads(conn, inputs, traded):
+    """Step 1: one spread per bank, the median of its anchors' spreads (each
+    solved to match its estimated value on its trade date). A bank with no
+    anchors gets the book's median. A spread outside SPREAD_BAND is kept but
+    flagged: it usually means the volatility inputs are off for those notes."""
+    problems, per_bank, own_spread = [], collections.defaultdict(list), {}
+    for n in traded:
+        sched = inputs.schedule.get(n["note_id"], [])
         ev = inputs.estimates.get(n["cusip"])
-        if ev is None:
-            fallback.append(n)
+        if ev is None or not is_anchor(n, sched):
             continue
+        mkt, why = inputs.market(n, n["trade_date"], n["initial_level"])
+        if mkt is None:
+            problems.append(f"{n['cusip']}: can't use it for its bank's spread: {why}")
+            continue
+        try:
+            own_spread[n["note_id"]] = pricing.solve_spread(n, sched, mkt, ev)
+            per_bank[n["issuer_id"]].append(own_spread[n["note_id"]])
+        except pricing.PricingError as e:
+            problems.append(f"{n['cusip']}: can't use it for its bank's spread: {e}")
+    everyone = [s for v in per_bank.values() for s in v]
+    book = statistics.median(everyone) if everyone else 0.0
+    out = {}
+    for iid in sorted({n["issuer_id"] for n in traded}):
+        own = per_bank.get(iid)
+        spread, source, flag = (statistics.median(own), "own notes", None) if own else (book, "book median", None)
+        if not SPREAD_BAND[0] <= spread <= SPREAD_BAND[1]:
+            flag = (f"outside the believable range ({SPREAD_BAND[0] * 10000:,.0f} to "
+                    f"{SPREAD_BAND[1] * 10000:,.0f} bp): the volatility inputs are probably off for these notes")
+            problems.append(f"{source} spread for issuer {iid}: {spread * 10000:,.0f} bp, {flag}")
+        out[iid] = (spread, len(own or []), source, flag)
+    db.run(conn, "delete from issuer_spreads")
+    db.run_many(conn, "insert into issuer_spreads (issuer_id, spread, anchors, source, flag) values (%s, %s, %s, %s, %s)",
+                [(iid, s, k, src, f) for iid, (s, k, src, f) in out.items()])
+    return {iid: v[0] for iid, v in out.items()}, own_spread, problems
+
+
+def calibrate(conn, inputs, upto):
+    """Calibrates every note traded by `upto` (each needs the closes up to its
+    trade date). Step 1 sets each bank's spread. Step 2: the anchors keep
+    their own solved spread at the market's volatility (their value hardly
+    moves with volatility, so volatility can't explain them); every other note
+    takes its bank's spread and is solved for the volatility that matches its
+    estimated value, keeping the gap to the market's volatility. A note is
+    solved again only when its spread changes (as more of its bank's notes
+    trade). Returns problems, one line per note."""
+    db.run(conn, "delete from note_calibrations where model is distinct from %s", (MODEL,))
+    traded = [n for n in inputs.notes.values() if n["trade_date"] <= upto]
+    spreads, own_spread, problems = issuer_spreads(conn, inputs, traded)
+    done = dict(db.rows(conn, "select note_id, spread from note_calibrations"))
+    for n in sorted(traded, key=lambda n: n["trade_date"]):
+        nid = n["note_id"]
+        anchor = nid in own_spread
+        spread = own_spread[nid] if anchor else spreads[n["issuer_id"]]
+        if nid in done and abs(float(done[nid]) - spread) < 1e-7:
+            continue
+        db.run(conn, "delete from note_calibrations where note_id = %s", (nid,))
         mkt, why = inputs.market(n, n["trade_date"], n["initial_level"])
         if mkt is None:
             problems.append(f"{n['cusip']}: can't calibrate: {why}")
             continue
-        sched = inputs.schedule.get(n["note_id"], [])
-        try:
-            s = pricing.solve_spread(n, sched, mkt, ev)
-        except pricing.PricingError as e:
-            # Usually the volatility is far from what the issuer used. Borrow a
-            # spread rather than leave the note unpriced, and say so.
-            problems.append(f"{n['cusip']}: can't match its estimated value ({e}); using its issuer's average spread")
-            fallback.append(n)
-            continue
-        db.run(conn, """insert into note_calibrations (note_id, estimated_value, spread, source, vol, rate)
-                        values (%s, %s, %s, 'filing', %s, %s)""",
-               (n["note_id"], ev, s, mkt.vol, mkt.curve.rate(pricing.years_between(n["trade_date"], n["maturity_date"]))))
-    if fallback:
-        by_issuer = collections.defaultdict(list)
-        for nid, s in db.rows(conn, "select note_id, spread from note_calibrations where source = 'filing'"):
-            by_issuer[inputs.issuer[nid]].append(float(s))
-        everyone = [s for v in by_issuer.values() for s in v]
-        for n in fallback:
-            pool = by_issuer.get(inputs.issuer[n["note_id"]]) or everyone
-            if not pool:
-                problems.append(f"{n['cusip']}: no estimated value, and no other notes to borrow a spread from")
-                continue
-            source = "issuer average" if by_issuer.get(inputs.issuer[n["note_id"]]) else "book average"
-            db.run(conn, """insert into note_calibrations (note_id, estimated_value, spread, source)
-                            values (%s, null, %s, %s)""", (n["note_id"], statistics.median(pool), source))
+        sched = inputs.schedule.get(nid, [])
+        ev = inputs.estimates.get(n["cusip"])
+        implied, source, flag = mkt.vol, "filing", None
+        if anchor:
+            source = "anchor"
+            if not SPREAD_BAND[0] <= spread <= SPREAD_BAND[1]:
+                flag = (f"its own spread, {spread * 10000:,.0f} bp, is outside the believable range "
+                        f"({SPREAD_BAND[0] * 10000:,.0f} to {SPREAD_BAND[1] * 10000:,.0f} bp)")
+        elif ev is None:
+            source, flag = "no estimate", "no estimated value in its filing: the market's volatility, unadjusted"
+        else:
+            try:
+                implied = pricing.solve_vol(n, sched, mkt, spread, ev)
+            except pricing.PricingError as e:
+                source, flag = "no match", f"{e}; the market's volatility is used, unadjusted"
+                problems.append(f"{n['cusip']}: {flag}")
+        t = pricing.years_between(n["trade_date"], n["maturity_date"])
+        db.run(conn, """insert into note_calibrations (note_id, estimated_value, spread, source, vol, market_vol,
+                            vol_offset, rate, model, flag)
+                        values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+               (nid, ev, spread, source, implied, mkt.vol, implied - mkt.vol, mkt.curve.rate(t), MODEL, flag))
     conn.commit()
     return problems
 
 
 def price_night(conn, inputs, d, greeks=True):
     """Values every note in the book on date d. Returns (priced, problems)."""
-    spreads = dict(db.rows(conn, "select note_id, spread from note_calibrations"))
+    cal = {nid: (float(s), float(o or 0)) for nid, s, o in
+           db.rows(conn, "select note_id, spread, vol_offset from note_calibrations")}
     live = db.rows(conn, """select s.note_id, s.index_level from note_daily_status s
                             join notes n using (note_id)
                             where s.run_date = %s and (n.closed_date is null or n.closed_date > %s)""", (d, d))
@@ -204,15 +290,15 @@ def price_night(conn, inputs, d, greeks=True):
     rows, problems = [], []
     for nid, level in live:
         n = inputs.notes[nid]
-        if nid not in spreads:
+        if nid not in cal:
             problems.append(f"{n['cusip']}: not calibrated")
             continue
-        mkt, why = inputs.market(n, d, level)
+        spread, offset = cal[nid]
+        mkt, why = inputs.market(n, d, level, offset)
         if mkt is None:
             problems.append(f"{n['cusip']}: {why}")
             continue
         sched = inputs.schedule.get(nid, [])
-        spread = float(spreads[nid])
         missed = inputs.missed_coupons(n, d)
         try:
             v, err = pricing.value(n, sched, mkt, spread, missed)
@@ -223,10 +309,10 @@ def price_night(conn, inputs, d, greeks=True):
         t = pricing.years_between(d, n["maturity_date"])
         method = "exact" if pricing.maturity_only(n, sched) else "monte carlo"
         rows.append((d, nid, round(v, 2), round(err, 2), _r(delta), _r(vega), round(mkt.vol, 4),
-                     mkt.div, round(mkt.curve.rate(t), 5), round(spread, 5), method))
+                     round(mkt.market_vol, 4), mkt.div, round(mkt.curve.rate(t), 5), round(spread, 5), method))
     db.run_many(conn, """insert into note_valuations (run_date, note_id, model_value, std_error, delta_1pct,
-                             vega_1pt, vol, div_yield, rate, spread, method)
-                         values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", rows)
+                             vega_1pt, vol, market_vol, div_yield, rate, spread, method)
+                         values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", rows)
     conn.commit()
     return len(rows), problems
 
@@ -284,13 +370,19 @@ def price_command(run_date=None, all_nights=False):
         last = nights[-1]
         rows = db.rows(conn, """
             select n.cusip, n.index_code, n.note_type, c.estimated_value, v.model_value, v.delta_1pct,
-                   v.vega_1pt, round(v.vol * 100, 1), round(v.spread * 10000), v.method
+                   v.vega_1pt, round(v.market_vol * 100, 1), round(v.vol * 100, 1), round(v.spread * 10000), v.method
             from note_valuations v join notes n using (note_id) left join note_calibrations c using (note_id)
             where v.run_date = %s order by v.model_value""", (last,))
         if rows:
-            print(f"\nModel values on {last}, per $1,000 (lowest first; spread in basis points):")
+            print(f"\nModel values on {last}, per $1,000 (lowest first; the bank's spread in basis points):")
             print(table(["cusip", "underlier", "type", "est_value_at_issue", "model_value", "per_1pct_move",
-                         "per_vol_point", "vol_%", "spread_bp", "method"], [list(r) for r in rows[:15]]))
+                         "per_vol_point", "market_vol_%", "vol_used_%", "spread_bp", "method"],
+                        [list(r) for r in rows[:15]]))
+        banks = db.rows(conn, """select i.name, round(s.spread * 10000), s.anchors, s.source, coalesce(s.flag, '')
+                                 from issuer_spreads s join issuers i using (issuer_id) order by 1""")
+        if banks:
+            print("\nEach bank's spread (from its protected and buffered index notes):")
+            print(table(["bank", "spread_bp", "notes_used", "from", "check"], [list(r) for r in banks]))
             if len(rows) > 15:
                 print(f"... and {len(rows) - 15} more (all of them are on the website and in the notes CSV).")
     finally:
@@ -301,7 +393,7 @@ def setup_inputs(history_year=None):
     """`pricing-setup`: a year of history before the book, the Treasury rates
     for every year since, then values every night that has run."""
     from . import market_today
-    from .rates import fetch_history, fetch_rates
+    from .rates import fetch_history, fetch_rates, fetch_vols
     conn = db.connect()
     try:
         first = db.scalar(conn, "select min(trade_date) from notes")
@@ -315,5 +407,7 @@ def setup_inputs(history_year=None):
     years = list(range(year, market_today().year + 1))
     print(f"\n2. Treasury rates for {', '.join(map(str, years))} ...", flush=True)
     fetch_rates(years)
-    print("\n3. Model values for every night that has run ...", flush=True)
+    print(f"\n3. Volatility indexes (VIX, VXN, RVX) for {', '.join(map(str, years))} ...", flush=True)
+    fetch_vols(years)
+    print("\n4. Model values for every night that has run ...", flush=True)
     price_command(all_nights=True)

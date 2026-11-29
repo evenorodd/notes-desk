@@ -44,3 +44,29 @@ create table if not exists note_valuations (
     method       text    not null,    -- 'exact' or 'monte carlo'
     primary key (run_date, note_id)
 );
+
+-- Volatility indexes (VIX, VXN, RVX) from feeds/vols_YEAR.csv (fetch-vols).
+create table if not exists index_vols (
+    vol_date   date    not null,
+    index_code text    not null,
+    vol        numeric not null,      -- 0.165 = 16.5%
+    primary key (vol_date, index_code)
+);
+
+-- One credit spread per bank, from its notes that barely depend on
+-- volatility (protected, and buffered notes on an index paid at maturity).
+create table if not exists issuer_spreads (
+    issuer_id  int primary key references issuers on delete cascade,
+    spread     numeric not null,
+    anchors    int     not null,      -- how many notes it came from (0 = the book's)
+    source     text    not null,      -- 'own notes', 'book median'
+    flag       text                   -- why it needs a look, if it does
+);
+
+-- Since the issuer-spread model: each note's issuer-implied volatility, and
+-- its gap to the market's volatility on the trade date, carried forward.
+alter table note_calibrations add column if not exists model        text;
+alter table note_calibrations add column if not exists market_vol   numeric;
+alter table note_calibrations add column if not exists vol_offset   numeric;
+alter table note_calibrations add column if not exists flag         text;
+alter table note_valuations   add column if not exists market_vol   numeric;

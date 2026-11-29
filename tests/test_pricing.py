@@ -187,5 +187,71 @@ class RateFiles(unittest.TestCase):
         self.assertAlmostEqual(c.rate(10), 2 * math.log(1.025))
 
 
+@unittest.skipUnless(P.available(), "numpy isn't installed")
+class IssuerCalibration(unittest.TestCase):
+    """The calibration that LLM-Works proposed: bank spread + note volatility."""
+
+    def income(self):
+        n = note(note_type="income", coupon_rate=0.12, coupon_barrier_pct=0.7, barrier_pct=0.6,
+                 autocall_pct=1.0, memory_coupon=True)
+        return n, schedule_every(n, 3)
+
+    def test_solve_vol_reproduces_the_estimated_value(self):
+        for n, sched in [self.income(), (note(buffer_pct=0.15, cap_pct=0.25), None)]:
+            sched = sched or schedule_at_maturity(n)
+            mkt = market(vol=0.3)
+            sig = P.solve_vol(n, sched, mkt, 0.006, 960.0)
+            got, _ = P.value(n, sched, mkt.bumped(vol=sig - mkt.vol), 0.006)
+            self.assertAlmostEqual(got, 960.0, places=1)
+
+    def test_solve_vol_finds_the_volatility_that_was_used(self):
+        n, sched = self.income()
+        target, _ = P.value(n, sched, market(vol=0.54), 0.006)
+        self.assertAlmostEqual(P.solve_vol(n, sched, market(vol=0.39), 0.006, target), 0.54, places=3)
+
+    def test_unreachable_value_says_so(self):
+        n = note(note_type="protected", cap_pct=0.30)        # its value hardly moves with volatility
+        with self.assertRaises(P.PricingError) as e:
+            P.solve_vol(n, schedule_at_maturity(n), market(), 0.006, 1100.0)
+        self.assertIn("no volatility", str(e.exception))
+
+    def test_standard_error_counts_mirror_pairs_once(self):
+        n, sched = self.income()
+        times, cash = P.simulate_cashflows(n, sched, market(vol=0.4))
+        pv = cash @ P._discounts(market().curve, times, 0.006)
+        naive = pv.std(ddof=1) / math.sqrt(len(pv))
+        _, paired = P.value_mc(n, sched, market(vol=0.4), 0.006)
+        self.assertLess(paired, naive)
+        # And it's honest: values from other random numbers fall within a few errors.
+        import numpy as np
+        rng_vals = []
+        for seed in (1, 2, 3, 4, 5):
+            t, c = P.simulate_cashflows(n, sched, market(vol=0.4), seed=seed)
+            rng_vals.append(float((c @ P._discounts(market().curve, t, 0.006)).mean()))
+        self.assertLess(float(np.std(rng_vals, ddof=1)), 3 * paired)
+
+    def test_skew_raises_vol_below_the_start(self):
+        buffered = note(buffer_pct=0.15)
+        self.assertAlmostEqual(P.skewed_vol(buffered, 0.20, 100, is_index=True), 0.20 + 0.04 * 1.5)
+        self.assertAlmostEqual(P.skewed_vol(buffered, 0.20, 100, is_index=False), 0.20 + 0.02 * 1.5)
+        # Far above the start the protection is further away: more skew.
+        self.assertGreater(P.skewed_vol(buffered, 0.20, 130, True), P.skewed_vol(buffered, 0.20, 100, True))
+        self.assertEqual(P.skewed_vol(note(note_type="protected"), 0.20, 100, True), 0.20)
+
+    def test_recent_weighted_vol_reacts_to_a_wild_month(self):
+        import numpy as np
+        rng = np.random.default_rng(2)
+        calm = rng.normal(0, 0.15 / math.sqrt(252), 230)
+        wild = rng.normal(0, 0.60 / math.sqrt(252), 22)
+        closes = 100 * np.exp(np.cumsum(np.concatenate([calm, wild])))
+        series = [(D0 + datetime.timedelta(days=i), c) for i, c in enumerate(closes)]
+        self.assertGreater(P.ewma_vol(series), P.realized_vol(series) + 0.10)
+
+    def test_volatility_index_file(self):
+        from desk.rates import FRED_VOL_SERIES, parse_fred
+        rows = parse_fred("observation_date,VIXCLS,VXNCLS,RVXCLS\n2026-11-27,16.20,21.05,.\n", FRED_VOL_SERIES)
+        self.assertEqual(rows, [(datetime.date(2026, 11, 27), "SPX", 0.162), (datetime.date(2026, 11, 27), "NDX", 0.2105)])
+
+
 if __name__ == "__main__":
     unittest.main()

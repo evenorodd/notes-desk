@@ -699,16 +699,27 @@ def model_value_panel(n, val, vhist, cal, d):
             lv.append(("At issue", float(cal[0]), "call"))
         parts.append(svg_price_chart([(r, v) for r, v in vhist], lv))
     if val:
-        mv, err, delta, vega, vol, div, rate, spread, method = val
-        src = {"filing": "solved to match the issuer's estimate on the trade date",
-               "issuer average": "this issuer's average (the filing gave no usable estimate)",
-               "book average": "the book's average (the filing gave no usable estimate)"}.get(cal[2] if cal else "", "")
+        mv, err, delta, vega, vol, div, rate, spread, method, market_vol = val
+        source = cal[2] if cal else ""
+        gap = float(cal[5] or 0) if cal else 0.0
+        bank = esc(cal[8]) if cal else "the issuer"
+        if source == "anchor":
+            vol_text = f"{pct(vol, places=1)}: the market's, as this note's value hardly depends on it"
+            spread_text = (f"{float(spread) * 10000:,.0f} bp, its own: solved so the model matches the issuer's "
+                           f"estimated value on the trade date (it helps set {bank}'s spread)")
+        else:
+            vol_text = (f"{pct(vol, places=1)} = the market's {pct(market_vol, places=1)} "
+                        f"{'+' if gap >= 0 else '−'} {abs(gap) * 100:.1f} points from {bank}'s own pricing"
+                        if market_vol is not None else pct(vol, places=1))
+            spread_text = f"{float(spread) * 10000:,.0f} bp, {bank}'s (from its protected and buffered index notes)"
+        if cal and cal[6]:
+            vol_text += f' {chip("check", "warn")} <span class="note">{esc(cal[6])}</span>'
         rows = [("Moves per 1% in " + esc(n["index_code"]), f"{money(delta, True)} per $1,000" if delta is not None else "—"),
                 ("Moves per volatility point", f"{money(vega, True)} per $1,000" if vega is not None else "—"),
-                ("Volatility (past year)", pct(vol, places=1)),
+                ("Volatility used", vol_text),
                 ("Dividend yield", pct(div, places=2)),
                 ("Treasury rate to maturity", pct(rate, places=2)),
-                ("Issuer spread over Treasuries", f"{float(spread) * 10000:,.0f} bp ({src})"),
+                ("Spread over Treasuries", spread_text),
                 ("Method", "exact (paid only at maturity)" if method == "exact" else
                  f"Monte Carlo, {pricing_paths():,} paths (±{float(err):.2f})")]
         parts.append('<dl class="terms">' + "".join(f"<dt>{k}</dt><dd>{v}</dd>" for k, v in rows) + "</dl>")
@@ -785,12 +796,17 @@ def note_page(conn, cusip, query):
 
     val = vhist = cal = None
     if has_pricing(conn):
-        val = db.rows(conn, """select model_value, std_error, delta_1pct, vega_1pt, vol, div_yield, rate, spread, method
+        val = db.rows(conn, """select model_value, std_error, delta_1pct, vega_1pt, vol, div_yield, rate, spread, method,
+                                      market_vol
                                from note_valuations where note_id = %s and run_date = %s""", (n["note_id"], d))
         val = val[0] if val else None
         vhist = db.rows(conn, """select run_date, model_value from note_valuations where note_id = %s
                                  order by run_date""", (n["note_id"],))
-        cal = db.rows(conn, "select estimated_value, spread, source from note_calibrations where note_id = %s",
+        cal = db.rows(conn, """select c.estimated_value, c.spread, c.source, c.vol, c.market_vol, c.vol_offset, c.flag,
+                                      s.spread, i.name
+                               from note_calibrations c join notes n using (note_id) join issuers i using (issuer_id)
+                               left join issuer_spreads s using (issuer_id)
+                               where c.note_id = %s""",
                       (n["note_id"],))
         cal = cal[0] if cal else None
 
@@ -877,11 +893,18 @@ volatility, drifting at the Treasury rate less dividends), discounted at the ban
 Treasury rate plus a <b>spread</b>.</p>
 <p>Notes paid only at maturity are valued exactly. Notes with coupons or calls are valued by simulating
 thousands of price paths and applying the note's rules on each check date.</p>
-<p>Each note's spread is solved once, on its trade date, so the model matches the <b>estimated value</b> the
-issuer published in its filing. From then on the model answers: what would the issuer's own method say today?</p>
-<p><b>Limits:</b> volatility is measured from the past year's prices, one number per underlier, where an issuer
-uses option-market (implied) volatility that varies by level and maturity. Dividend yields are approximate.
-The value is not a price a dealer would pay: bids are usually lower.</p></div></div>
+<p><b>Calibrated to each issuer's own numbers, in two steps.</b> Every filing states the issuer's
+<b>estimated value</b> on the trade date. (1) Each bank's <b>spread</b> comes from its notes whose value barely
+depends on volatility (protected notes, and buffered notes on an index): each is solved for the spread that
+matches its estimated value, and the bank's spread is their median. (2) Every other note takes its bank's spread
+and is solved for the <b>volatility</b> that matches its estimated value: what the bank effectively used. Its gap
+to the market's volatility that day is kept and added to the market's volatility every night after.</p>
+<p><b>Market volatility:</b> VIX, VXN and RVX (the option market's own, from Cboe via FRED) for the S&amp;P 500,
+Nasdaq-100 and Russell 2000; for single stocks, their own recent prices, with recent weeks weighted most. Plus a
+fixed allowance for skew: protection far below today's level costs more volatility (4 points per 10% below for
+indexes, 2 for stocks).</p>
+<p><b>Limits:</b> one volatility per note, where an issuer uses a full surface; the skew allowance is a fixed
+assumption; dividend yields are approximate. The value is not a price a dealer would pay: bids are usually lower.</p></div></div>
 <div class="row"><div class="grow"><div class="panel"><h2>Notes paid only at maturity: the formula</h2><div class="plain">
 <pre class="mono formula">value          = discount × average payout
 average payout = Σ payout if it ends at X × probability it ends at X
@@ -905,9 +928,9 @@ what the rules give.</li>
 <li><b>Discount</b> each payment at the Treasury rate plus the spread, and <b>average</b> the paths.</li></ol>
 <p>Example, a 2-year income note on a stock with 40% volatility: 69.8% of paths are called early (worth
 $1,052 on average), 13.8% reach maturity and repay $1,000 ($1,118 with coupons), and 16.5% end below the
-barrier ($484). Average: <b>$967.24, ± $1.59</b>, the simulation's margin of error.</p>
-<p><b>The spread</b> is solved once per note so the model equals the issuer's estimated value on the trade
-date. README.md, "Model values", has the full working.</p></div></div></div></div>"""
+barrier ($484). Average: <b>$967.24, ± $1.50</b>, the simulation's margin of error.</p>
+<p>The bank's spread and each note's volatility come from the calibration above. README.md, "Model values",
+has the full working.</p></div></div></div></div>"""
     if not has_pricing(conn) or d is None:
         return page("Pricing", intro + '<div class="panel"><p class="empty">No model values yet. Run '
                     '<span class="mono">python3 notes_desk.py pricing-setup</span> once.</p></div>', "pricing")
@@ -921,15 +944,23 @@ date. README.md, "Model values", has the full working.</p></div></div></div></di
 <div class="tile {'warn' if book[0] < live else 'good'}"><div class="k">Notes priced</div><div class="v">{book[0]} of {live}</div><div class="s">{"some couldn't be priced: see the run log" if book[0] < live else "every note in the book"}</div></div>
 </div>"""
 
-    und = db.rows(conn, """select v.vol, v.div_yield, n.index_code, s.index_level
+    from .valuation import Inputs
+    inputs = Inputs(conn)
+    und = db.rows(conn, """select distinct n.index_code, s.index_level, v.div_yield
                            from note_valuations v join notes n using (note_id)
                            join note_daily_status s on s.note_id = v.note_id and s.run_date = v.run_date
-                           where v.run_date = %s""", (d,))
-    by_u = {}
-    for vol, div, code, close in und:
-        by_u[code] = (close, vol, div)
-    urows = ["<tr>" + cell(esc(c), c) + cell(num(cl), cl, "n") + cell(pct(v, places=1), v, "n")
-             + cell(pct(q, places=2), q, "n") + "</tr>" for c, (cl, v, q) in sorted(by_u.items())]
+                           where v.run_date = %s order by 1""", (d,))
+    urows = []
+    for code, close, div in und:
+        atm, src = inputs.atm_vol(code, d)
+        urows.append("<tr>" + cell(esc(code), code) + cell(num(close), close, "n") + cell(pct(atm, places=1), atm, "n")
+                     + cell(esc(src), src) + cell(pct(div, places=2), div, "n") + "</tr>")
+    banks = db.rows(conn, """select i.name, s.spread, s.anchors, s.source, s.flag
+                             from issuer_spreads s join issuers i using (issuer_id) order by i.name""")
+    brows = ["<tr>" + cell(esc(name), name) + cell(f"{float(sp) * 10000:,.0f}" + (f' {chip("check", "warn")}' if fl else ""), sp, "n")
+             + cell(str(k) if k else "none", k, "n")
+             + cell(esc("its own notes" if src == "own notes" else "the book's median (no notes of its own to use)"), src)
+             + cell(esc(fl or ""), fl or "") + "</tr>" for name, sp, k, src, fl in banks]
     curve_day = db.scalar(conn, "select max(rate_date) from treasury_rates where rate_date <= %s", (d,))
     crows = []
     if curve_day:
@@ -939,42 +970,52 @@ date. README.md, "Model values", has the full working.</p></div></div></div></di
             crows.append("<tr>" + cell(label, float(t)) + cell(pct(y, places=2), y, "n") + "</tr>")
 
     cal = db.rows(conn, """
-        select n.cusip, i.name, n.note_type, n.index_code, c.estimated_value, c.spread, c.source, c.vol,
-               v.model_value, v.delta_1pct, v.vega_1pt
+        select n.cusip, i.name, n.note_type, n.index_code, c.estimated_value, c.spread, c.source,
+               c.market_vol, c.vol, c.vol_offset, c.flag, v.model_value, v.delta_1pct, v.vega_1pt
         from note_calibrations c join notes n using (note_id) join issuers i using (issuer_id)
         left join note_valuations v on v.note_id = c.note_id and v.run_date = %s
-        where n.trade_date <= %s order by c.spread""", (d, d))
+        where n.trade_date <= %s order by c.source <> 'anchor', c.vol_offset desc""", (d, d))
     odd = 0
     crow2 = []
-    for cusip, issuer, t, u, ev, sp, src, vol, mv, delta, vega in cal:
-        flag = float(sp) < -0.005 or float(sp) > 0.03
-        odd += flag
+    role = {"anchor": "sets its bank's spread", "filing": "bank spread; volatility solved",
+            "no estimate": "no estimated value", "no match": "no volatility matches"}
+    for cusip, issuer, t, u, ev, sp, src, mvol, ivol, gap, fl, mv, delta, vega in cal:
+        odd += bool(fl)
+        gap_text = "—" if src == "anchor" else f"{float(gap or 0) * 100:+.1f}"
         crow2.append("<tr>" + cell(f'<a class="mono" href="/note/{esc(cusip)}?date={d}">{esc(cusip)}</a>', cusip)
                      + cell(esc(issuer.replace("The Bank of Nova Scotia", "Scotiabank").split()[0]), issuer)
                      + cell(esc(TYPE_LABELS.get(t, t)), t) + cell(esc(u), u)
                      + cell(money(ev, True) if ev is not None else "—", ev, "n")
-                     + cell(f'{float(sp) * 10000:,.0f}' + (f' {chip("check", "warn")}' if flag else ""), sp, "n")
-                     + cell(esc(src), src)
+                     + cell(f'{float(sp) * 10000:,.0f}', sp, "n")
+                     + cell(esc(role.get(src, src)) + (f' {chip("check", "warn")}' if fl else ""), src)
+                     + cell(pct(mvol, places=1), mvol, "n") + cell(pct(ivol, places=1), ivol, "n")
+                     + cell(gap_text, float(gap or 0), "n")
                      + cell(money(mv, True) if mv is not None else "—", mv, "n")
                      + cell(money(delta, True) if delta is not None else "—", delta, "n")
                      + cell(money(vega, True) if vega is not None else "—", vega, "n") + "</tr>")
 
     body = intro + f"""{night_picker("/pricing", d, nights)}{head}
 <div class="row"><div class="grow">
-<div class="panel"><h2>Underliers on {d}</h2><p class="note">Volatility: the past year's daily moves, annualized. Dividend yields: approximate, in <span class="mono">real_notes/dividend_yields.csv</span>.</p>
-{table_html(["Underlier", "Close", "Volatility", "Dividend yield"], urows, numeric={1, 2, 3})}</div>
+<div class="panel"><h2>Underliers on {d}</h2><p class="note">The market's at-the-money volatility (before skew and each note's adjustment). Dividend yields: approximate, in <span class="mono">real_notes/dividend_yields.csv</span>.</p>
+{table_html(["Underlier", "Close", "Volatility", "From", "Dividend yield"], urows, numeric={1, 2, 4})}</div>
 </div><div class="grow">
 <div class="panel"><h2>Treasury curve</h2><p class="note">Par yields{f" on {curve_day}" if curve_day else ""}, from the US Treasury (<span class="mono">feeds/rates_YEAR.csv</span>).</p>
 {table_html(["Maturity", "Yield"], crows, numeric={1}) if crows else '<p class="empty">No rates on file.</p>'}</div>
 </div></div>
-<div class="panel"><h2>Each note's spread and value</h2>
-<p class="note">Spread over Treasuries in basis points (100 bp = 1% a year), solved on the trade date to match the
-issuer's estimated value. A spread below −0.5% or above 3% is marked <b>check</b>: it usually means the volatility
-from past prices is far from what the issuer used{f" ({odd} notes here)" if odd else ""}. Delta and vega: how the
-value per $1,000 moves for a 1% move in the underlier and for one volatility point (latest full run).</p>
-<div class="scroll">{table_html(["CUSIP", "Issuer", "Type", "Linked to", "Estimated value at issue", "Spread (bp)",
-                                  "Spread from", "Model value", "Per 1% move", "Per vol point"], crow2,
-                                 numeric={4, 5, 7, 8, 9})}</div></div>"""
+<div class="panel"><h2>Each bank's spread</h2>
+<p class="note">Over Treasuries, in basis points (100 bp = 1% a year): the median of the spreads that make the bank's
+protected and buffered index notes match their estimated values. Outside −25 to +250 bp is marked <b>check</b>.</p>
+{table_html(["Bank", "Spread (bp)", "Notes used", "From", "Check"], brows, numeric={1, 2}) if brows else '<p class="empty">Not calibrated yet.</p>'}</div>
+<div class="panel"><h2>Each note</h2>
+<p class="note">On the trade date: the market's volatility for the note (with skew), and the volatility at which the
+model matches the issuer's estimated value at the bank's spread. The gap, in points, is carried forward every
+night. Notes that set their bank's spread use the market's volatility as it is. <b>check</b> marks a note whose
+calibration needs a look{f" ({odd} here)" if odd else ""}; its page says why. Delta and vega: how the value per
+$1,000 moves for a 1% move in the underlier and for one volatility point.</p>
+<div class="scroll">{table_html(["CUSIP", "Bank", "Type", "Linked to", "Estimated value at issue", "Spread (bp)",
+                                  "Role", "Market vol at issue", "Bank's vol", "Gap (points)", "Model value",
+                                  "Per 1% move", "Per vol point"], crow2,
+                                 numeric={4, 5, 7, 8, 9, 10, 11, 12})}</div></div>"""
     return page("Pricing", body, "pricing")
 
 

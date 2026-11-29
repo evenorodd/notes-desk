@@ -70,6 +70,8 @@ def main(argv=None):
     s.add_argument("--all", action="store_true", help="every night that has run")
     s = sub.add_parser("fetch-rates", help="download Treasury yields into feeds/rates_YEAR.csv")
     s.add_argument("years", nargs="+", type=int)
+    s = sub.add_parser("fetch-vols", help="download VIX, VXN and RVX into feeds/vols_YEAR.csv (index volatility)")
+    s.add_argument("years", nargs="+", type=int)
     s = sub.add_parser("fetch-history", help="download a year of closes into feeds/history_YEAR.csv (for volatility)")
     s.add_argument("year", type=int)
     s = sub.add_parser("pricing-setup", help="first time: history, rates, then model values for every night",
@@ -141,6 +143,9 @@ def main(argv=None):
         elif args.command == "fetch-rates":
             from .rates import fetch_rates
             fetch_rates(args.years)
+        elif args.command == "fetch-vols":
+            from .rates import fetch_vols
+            fetch_vols(args.years)
         elif args.command == "fetch-history":
             from .rates import fetch_history
             fetch_history(args.year)

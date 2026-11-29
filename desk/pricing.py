@@ -211,7 +211,11 @@ def _discounts(curve, times, spread):
 def value_mc(n, schedule, mkt, spread, missed=0, paths=PATHS):
     times, cash = simulate_cashflows(n, schedule, mkt, missed, paths)
     pv = cash @ _discounts(mkt.curve, times, spread)
-    return float(pv.mean()), float(pv.std(ddof=1) / math.sqrt(len(pv)))
+    # Each path and its mirror image are one sample, not two: average each pair
+    # before measuring the spread, or the error is overstated.
+    half = len(pv) // 2
+    pairs = (pv[:half] + pv[half:2 * half]) / 2
+    return float(pv.mean()), float(pairs.std(ddof=1) / math.sqrt(half))
 
 
 def maturity_only(n, schedule):
@@ -320,6 +324,71 @@ def realized_vol(closes, window=252, minimum=60):
     if len(r) < minimum:
         return None
     return float(np.std(r, ddof=1) * math.sqrt(252))
+
+
+EWMA_LAMBDA = 0.97            # weight on yesterday's variance: recent weeks count most (half-life ~23 days)
+
+
+def ewma_vol(closes, lam=EWMA_LAMBDA, window=252, minimum=60):
+    """Annualized volatility with recent days weighted more (exponentially
+    weighted moving average), from (date, close) pairs, oldest first. Returns
+    across a gap of more than a week are left out. None if too few."""
+    recent = closes[-(window + 1):]
+    r = [math.log(float(b) / float(a)) for (da, a), (db_, b) in zip(recent, recent[1:])
+         if (db_ - da).days <= MAX_GAP_DAYS]
+    if len(r) < minimum:
+        return None
+    var = float(np.var(r[:20], ddof=1))          # start from the first month's variance
+    for x in r[20:]:
+        var = lam * var + (1 - lam) * x * x
+    return math.sqrt(var * 252)
+
+
+# The option market charges more volatility for protection far below today's
+# level (the "skew"). These notes have effectively sold protection at their
+# barrier or buffer, so their volatility gets this many extra points per 10%
+# that level sits below today's price. A simple fixed assumption.
+SKEW_PER_10PCT = {"index": 0.04, "stock": 0.02}
+
+
+def protection_level(n):
+    """Where the note's downside starts, as a level, or None (protected notes)."""
+    start = float(n["initial_level"])
+    if n["note_type"] == "buffered":
+        return start * (1 - float(n["buffer_pct"]))
+    if n["note_type"] in ("income", "trigger_growth") and n.get("barrier_pct") is not None:
+        return start * float(n["barrier_pct"])
+    return None
+
+
+def skewed_vol(n, atm_vol, spot, is_index):
+    """At-the-money volatility plus the skew at the note's protection level."""
+    k = protection_level(n)
+    if k is None or atm_vol is None:
+        return atm_vol
+    below = max(0.0, 1 - k / float(spot))
+    return atm_vol + SKEW_PER_10PCT["index" if is_index else "stock"] * below * 10
+
+
+def solve_vol(n, schedule, mkt, spread, target, missed=0, lo=0.02, hi=2.0):
+    """The volatility at which the model value equals `target` (the issuer's
+    estimated value), holding the spread. Bisection: values rise or fall
+    steadily with volatility, and Monte Carlo uses the same random numbers
+    at every step, so it's smooth."""
+    def v(sig):
+        return value(n, schedule, mkt.bumped(vol=sig - mkt.vol), spread, missed)[0]
+    v_lo, v_hi = v(lo), v(hi)
+    rising = v_hi > v_lo
+    if not min(v_lo, v_hi) <= float(target) <= max(v_lo, v_hi):
+        raise PricingError(f"no volatility between {lo:.0%} and {hi:.0%} gives {float(target):,.2f} "
+                           f"(the model ranges from {min(v_lo, v_hi):,.2f} to {max(v_lo, v_hi):,.2f})")
+    for _ in range(30):              # to within 0.0000002 of a volatility point
+        mid = (lo + hi) / 2
+        if (v(mid) < float(target)) == rising:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
 
 
 def bs_call(s, k, t, r, q, sig):

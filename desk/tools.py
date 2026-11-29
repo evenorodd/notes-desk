@@ -198,16 +198,23 @@ def get_note(conn, cusip, date=None):
         m = _records(conn, """
             select v.model_value as model_value_per_1000, v.std_error as simulation_error_per_1000,
                    v.delta_1pct as change_per_1pct_move_per_1000, v.vega_1pt as change_per_vol_point_per_1000,
-                   round(v.vol * 100, 1) as volatility_pct, round(v.div_yield * 100, 2) as dividend_yield_pct,
-                   round(v.rate * 100, 3) as treasury_rate_pct, round(v.spread * 10000) as issuer_spread_bp,
-                   v.method, c.estimated_value as issuer_estimated_value_at_issue, c.source as spread_source
+                   round(v.vol * 100, 1) as volatility_used_pct, round(v.market_vol * 100, 1) as market_volatility_pct,
+                   round(c.vol_offset * 100, 1) as issuer_vol_gap_points,
+                   round(v.div_yield * 100, 2) as dividend_yield_pct,
+                   round(v.rate * 100, 3) as treasury_rate_pct, round(v.spread * 10000) as spread_bp,
+                   v.method, c.estimated_value as issuer_estimated_value_at_issue,
+                   case c.source when 'anchor' then 'own spread (sets its bank''s spread); market volatility'
+                                 when 'filing' then 'bank''s spread; volatility solved to match the estimated value'
+                                 else c.source end as calibration, c.flag as calibration_check
             from note_valuations v left join note_calibrations c using (note_id)
             where v.note_id = %s and v.run_date = %s""", (note_id, d))
         if m:
             model = {k: v for k, v in m[0].items() if v is not None}
             model["what_it_is"] = ("Model value: expected payout under standard option-pricing assumptions, "
-                                   "discounted at the issuer's rate, with the spread calibrated to the issuer's "
-                                   "estimated value on the trade date. Not a dealer bid.")
+                                   "discounted at the issuer's rate. Calibrated to the issuer's estimated value on "
+                                   "the trade date: one spread per bank (from its protected and buffered index "
+                                   "notes), and each other note's volatility = the market's + the gap the issuer "
+                                   "used. Not a dealer bid.")
     return {"night": d.isoformat(), "terms": terms,
             "status": status[0] if status else None, "model_value": model,
             "next_checks": upcoming, "flags": events, "holdings": holdings}

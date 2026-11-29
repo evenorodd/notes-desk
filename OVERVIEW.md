@@ -81,7 +81,9 @@ Run `python3 notes_desk.py COMMAND -h` to see a command's options (for example,
 
 **5. Pricing (written after the nightly job; see README.md, "Model values")**
 - `treasury_rates`: Treasury yields by maturity, each day
-- `note_calibrations`: each note's spread over Treasuries, solved on its trade date to match the issuer's estimated value
+- `issuer_spreads`: each bank's spread over Treasuries, from its protected and buffered index notes
+- `note_calibrations`: each note's spread and issuer-implied volatility, solved on its trade date to match the issuer's estimated value
+- `index_vols`: VIX, VXN and RVX, each day
 - `note_valuations`: each note's model value each night, with how it moves per 1% and per volatility point
 - `pricing_input_files`: which rate and history files have been loaded
 
@@ -103,10 +105,13 @@ into its payout, so its value is:
 2. **Apply the note's own rules** to each future: coupons, calls, buffer,
    barrier, cap.
 3. **Average, then discount.** A dollar later is worth less than a dollar now.
-4. **Match the bank's own number.** Each filing states the bank's estimated
-   value on the trade date (e.g. $966.85 per $1,000). The spread is set so the
-   model agrees with it that day, then kept, so the model moves each night the
-   way the bank's own method would.
+4. **Match the bank's own numbers.** Each filing states the bank's estimated
+   value on the trade date (e.g. $966.85 per $1,000). Each bank's spread is set
+   from its notes that barely depend on volatility (protected, and buffered
+   notes on an index); then each other note is solved for the volatility that
+   makes it match, and that gap to the market's volatility is kept. So the
+   model agrees with the bank on day one, and moves each night the way the
+   bank's own method would.
 
 | Note type | Notes | Method | More volatility... |
 |---|---|---|---|
@@ -118,11 +123,14 @@ into its payout, so its value is:
 Each note also gets how its value moves per 1% move in the underlier and per
 volatility point. The website's **Pricing** page shows every input.
 
-**Limits:** volatility comes from past prices, where banks use option-market
-(implied) volatility; where the two differ, the calibrated spread looks odd
-and the Pricing page marks it **check**. Dividend yields are approximate. A
-model value isn't a price a dealer would pay. README.md, "Model values",
-has the details.
+The market's volatility comes from VIX, VXN and RVX for the three indexes, and
+from recent prices (recent weeks weighted most) for single stocks, plus an
+allowance for skew at the note's barrier or buffer.
+
+**Limits:** one volatility per note, where banks use a full surface; the skew
+allowance is a fixed assumption; dividend yields are approximate. A model
+value isn't a price a dealer would pay. README.md, "Model values", has the
+details.
 
 ## The website (`serve`)
 

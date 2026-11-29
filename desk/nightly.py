@@ -173,11 +173,16 @@ def price_nights(run_date, nights, refresh_rates=False, greeks=True):
 
 
 def refresh_treasury_rates(run_date):
-    from .rates import fetch_rates
+    """This year's Treasury rates and volatility indexes, for pricing."""
+    from .rates import fetch_rates, fetch_vols
     try:
         fetch_rates([run_date.year], quiet=True)
     except DeskError as e:
         log(run_date, f"couldn't update Treasury rates ({e}); pricing uses the latest ones on file")
+    try:
+        fetch_vols([run_date.year], quiet=True)
+    except DeskError as e:
+        log(run_date, f"couldn't update VIX/VXN/RVX ({e}); pricing uses the latest on file, or recent prices")
 
 
 def price_template(run_date, force=False):
