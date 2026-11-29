@@ -5,7 +5,8 @@ notes: a Python app on one PostgreSQL database, with a report and a website
 that show which notes need attention.
 
 It tracks **75 real notes** whose terms come from SEC-filed pricing
-supplements (424B2), valued every night against real closing prices.
+supplements (424B2), valued every night against real closing prices, with a
+**model value** for each note calibrated to its issuer's own estimate.
 
 **New here? Start with [OVERVIEW.md](OVERVIEW.md):** a one-page map of the
 folders, commands, tables and reports, with a diagram.
@@ -24,9 +25,9 @@ The easiest way to run it: nothing to install but Docker.
    ```
 3. Open **http://localhost:8000**.
 
-The first start takes a minute or two: it downloads PostgreSQL and Python,
-builds the database, loads the 75 notes and runs the nightly job for every
-price file in `feeds/`. Later starts take seconds.
+The first start takes a few minutes: it downloads PostgreSQL and Python,
+builds the database, loads the 75 notes, and runs and prices every night from
+the price files in `feeds/`. Later starts take seconds.
 
 | To | Run |
 |---|---|
@@ -101,21 +102,23 @@ From the project folder:
 ```bash
 git pull                                                        # new code and price files
 docker compose up --build -d                                    # rebuild the app with the new code
-docker compose exec app python3 notes_desk.py backfill --no-download   # load any new nights
+docker compose exec app python3 notes_desk.py backfill --no-download   # rerun every night with the new code
 ```
 
 - `git pull` downloads only what changed. Your database, reports and anything
   you've run locally are untouched.
 - `--build` is needed because the container runs a copy of the code made when
   it was built; the database is kept.
-- `backfill --no-download` replays every night from the price files in
-  `feeds/`, so nights added on GitHub show up. It takes seconds and is safe to
-  repeat.
+- `backfill --no-download` reruns every night, oldest first, from the price
+  files in `feeds/` (downloading nothing), and prices each one. So nights added
+  on GitHub show up, and past results are redone with the new code. It takes
+  about a minute and is safe to repeat. Only needed when an update changes how
+  nights are worked out; the update's commit message says when.
 
 **Without Docker,** it's `git pull`, then restart `serve` if it's running, and
-run `python3 notes_desk.py backfill --no-download` for new price files. The
-nightly job reloads its database logic itself, so no setup is needed after an
-update.
+`python3 notes_desk.py backfill --no-download` when the update changes how
+nights are worked out (as above). The nightly job reloads its database logic
+itself, so no setup is needed after an update.
 
 **Without Git (downloading the ZIP).** This works too; Git just makes updating
 quicker. On the GitHub page, click **Code → Download ZIP**, then:
@@ -139,7 +142,8 @@ To update later, download the ZIP again and repeat. It's fine if the new copy
 unzips into a differently named folder (`notes-desk-main (1)`,
 `notes-desk-main 2`): `compose.yaml` gives the app a fixed name, so Docker
 keeps using the same database. Any price files you fetched yourself are in the
-old folder's `feeds/`, so copy them across, or just run `nightly --fetch` again.
+old folder's `feeds/`, so copy them across, or run `catch-up` to download
+them again.
 
 If `git pull` says your local changes would be overwritten, you've edited a
 file that the update also changes. `git stash` sets your edits aside, then
@@ -152,13 +156,18 @@ Fedora is below). Then:
 
 ```bash
 python3 notes_desk.py setup                       # build the database from real_notes/
-python3 notes_desk.py backfill --no-download      # load every price file in feeds/ and run each night
+python3 notes_desk.py backfill --no-download      # run and price every night in feeds/, oldest first
 python3 notes_desk.py fetch-prices 2026-11-23     # download that day's closes into the price file
 python3 notes_desk.py price-template 2026-11-23   # or: a blank price file to type in
 python3 notes_desk.py nightly 2026-11-23          # load the prices, run the job, write the reports
 python3 notes_desk.py nightly --fetch             # fetch today's closes and run, in one step
 python3 notes_desk.py catch-up                    # run every night missed since the last run (for schedules)
 python3 notes_desk.py backfill 2026-01-01         # download history and replay every night since then
+python3 notes_desk.py pricing-setup               # once: earlier prices, rates and VIX/VXN/RVX, then price every night
+python3 notes_desk.py price --all                 # reprice every night (each run prices itself normally)
+python3 notes_desk.py fetch-rates 2026            # Treasury yields into feeds/rates_2026.csv
+python3 notes_desk.py fetch-vols 2026             # VIX, VXN and RVX into feeds/vols_2026.csv
+python3 notes_desk.py fetch-history 2025          # a year of closes into feeds/history_2025.csv
 python3 notes_desk.py add-notes new_notes.csv     # add notes, building their check dates
 python3 notes_desk.py serve                       # the website, at http://localhost:8000
 python3 notes_desk.py export                      # save the website as files to share
@@ -206,12 +215,14 @@ The database does the financial work; Python handles files, scheduling and repor
 | `desk/schedule.py` | Builds a note's check dates from its schedule |
 | `desk/prices.py` | Checks and stores closing prices |
 | `desk/nightly.py` | `nightly`, `catch-up` and `price-template`: locking, job log, alerts |
+| `desk/backfill.py` | `backfill`: download history, replay nights in order, check starting levels |
 | `desk/folder_owner.py` | In Docker, writes files as the project folder's owner rather than root |
-| `desk/fetch.py` | `fetch-prices`: gets closes from Yahoo Finance's daily price feed |
+| `desk/fetch.py` | `fetch-prices`: gets closes (and any stock splits) from Yahoo Finance's daily price feed |
 | `desk/pricing.py` | The pricing maths: payout rules, exact integration, Monte Carlo, calibration |
 | `desk/valuation.py` | `price` and `pricing-setup`: gathers the inputs, calibrates each note, stores the values |
-| `desk/rates.py` | `fetch-rates` and `fetch-history`: Treasury yields and a year of earlier closes |
-| `desk/web.py` | `serve`: the local website (dashboard, notes, one page per note, runs) |
+| `desk/rates.py` | `fetch-rates`, `fetch-vols` and `fetch-history`: Treasury yields, VIX/VXN/RVX, a year of earlier closes |
+| `desk/web.py` | `serve` and `export`: the website (dashboard, notes, one page per note, pricing, runs) |
+| `desk/tools.py`, `desk/mcp_server.py` | `mcp`: the AI assistant's tools, and the server that offers them |
 | `desk/report.py` | The morning report and the every-note CSV |
 | `desk/whatif.py` | `what-if` and `test` |
 | `desk/csvfiles.py`, `desk/db.py`, `desk/textable.py` | CSV reading, database connection, text tables |
@@ -219,9 +230,10 @@ The database does the financial work; Python handles files, scheduling and repor
 | `sql/02_reference_data.sql` | The example advisor the household belongs to |
 | `sql/03_nightly_job.sql` | `note_payout_per_1000()`: payout rules for every note type. `run_nightly(date)`: the nightly job |
 | `sql/04_load_real_notes.sql` | Checks and loads notes (used by `setup` and `add-notes`) |
-| `sql/05_pricing.sql` | The pricing tables: Treasury rates, each note's calibration, nightly model values |
-| `real_notes/` | The notes, their check dates, and a template for new notes |
+| `sql/05_pricing.sql` | The pricing tables: Treasury rates, volatility indexes, bank spreads, each note's calibration, nightly model values |
+| `real_notes/` | The notes, their check dates, a template for new notes, and the pricing inputs taken from filings (estimated values) or set by hand (dividend yields) |
 | `tests/` | Unit tests (`test_*.py`) and database tests (`test_nightly.sql`) |
+| `Dockerfile`, `compose.yaml`, `docker/` | Running it in Docker; `docker/systemd/` has the nightly timer for Linux |
 
 ## Installing
 
@@ -301,12 +313,11 @@ python3 notes_desk.py backfill --no-download
 Setup loads the notes from `real_notes/` (each note's starting level is part of
 its terms, so no older prices are needed). The backfill loads each price file,
 runs that night, applies every coupon, call and maturity check on its own date,
-and writes the reports for the latest night. With Docker, the first
-`docker compose up` does both of these for you.
+prices the notes, and writes the reports for the latest night. With Docker, the
+first `docker compose up` does both of these for you.
 
-To bring the history up to today, add `--fetch` runs for the missing nights, or
-download them all at once: `python3 notes_desk.py backfill 2026-01-01` (it keeps
-the price files already there).
+To bring the history up to today, run `python3 notes_desk.py catch-up`: it
+downloads and runs every trading day since the last one in `feeds/`.
 
 ### Each later day
 
@@ -396,8 +407,8 @@ Each run writes two files to `reports/`:
   or not, coupons on track, at risk or missed, maturities) plus notes already below their buffer or barrier;
   and concentration breaches.
 - **`notes_<date>.csv`**: every note's close, cushion, distance to its call
-  trigger, value per $1,000 if it matured today, next check date and filing
-  link. Opens in any spreadsheet. Columns are explained below.
+  trigger, value per $1,000 if it matured today, model value, next check date
+  and filing link. Opens in any spreadsheet. Columns are explained below.
 
 ### The columns in `notes_<date>.csv`
 
@@ -504,12 +515,27 @@ python3 notes_desk.py add-notes my_new_notes.csv my_extra_dates.csv
 
 **New underliers.** A note on a new stock adds the stock automatically. The
 next nightly price file needs its close (`fetch-prices` and `price-template`
-include it).
+include it). For pricing, add its dividend yield to
+`real_notes/dividend_yields.csv` (otherwise it's taken as 0).
+
+**Pricing a new note.** Add a row to `real_notes/estimated_values.csv` with the
+CUSIP, the issuer's estimated value per $1,000 from the filing ("estimated
+value of the notes… is $9xx.xx"), and the filing's own words. The next run
+calibrates it. Without it the note is priced at the market's volatility and
+marked **check**.
 
 ## Fixing notes
 
 Edit the row in `real_notes/notes.csv` (or its dates in
-`real_notes/observation_dates.csv`), then rerun `python3 notes_desk.py setup`.
+`real_notes/observation_dates.csv`), then rebuild:
+
+```bash
+python3 notes_desk.py setup                    # rebuilds the database from real_notes/
+python3 notes_desk.py backfill --no-download   # reruns and reprices every night from feeds/
+```
+
+Setup starts from an empty database, so the backfill is what brings the nights
+back. With Docker, put `docker compose exec app` in front of each.
 
 `notes.csv` columns (enter percentages as decimals, e.g. 10% as `0.10`):
 
@@ -654,7 +680,7 @@ CRON_TZ=America/New_York
   schedules (`add-notes`) roll weekends but not holidays, so compare them with
   the filing.
 - Concentration limits use notional (the client money committed to each
-  underlier), not market value, since there are no secondary-market prices.
+  underlier), not market or model value.
 - Notes on more than one underlier ("worst-of") aren't supported.
 - Coupon payments, including memory coupons catching up, aren't tracked; the
   system flags coupon checks but doesn't record what was paid.
@@ -904,9 +930,9 @@ python3 notes_desk.py backfill --no-download               # replay the price fi
    files already there are kept as they are (they're the record of what was
    loaded); add `--force` to replace them.
 2. **Replays** every night in date order, so each coupon, call and maturity
-   check is applied on its own date. A note only counts from its trade date,
-   and a night only needs prices for the notes in the book that night. Each
-   night gets a run-log entry; only the last gets report files.
+   check is applied on its own date, and prices each one. A note only counts
+   from its trade date, and a night only needs prices for the notes in the book
+   that night. Each night gets a run-log entry; only the last gets report files.
 3. **Checks every note's starting level** against the downloaded close on its
    trade date. Some filings set it a few days earlier, on a "strike date"; a
    match with a close in the 10 days before is listed separately as normal.
@@ -919,9 +945,9 @@ python3 notes_desk.py backfill --no-download               # replay the price fi
    stock in the book. Fix that night's price file and run backfill again; it's
    safe to repeat.
 
-A full year (about 230 nights) takes seconds. The website's charts and the AI
-tools' price history then cover the whole period. Docker's first start replays
-every price file in `feeds/` the same way.
+A full year (about 230 nights) takes about a minute, most of it pricing. The
+website's charts and the AI tools' price history then cover the whole period.
+Docker's first start replays every price file in `feeds/` the same way.
 
 ## The website
 
@@ -932,16 +958,18 @@ python3 notes_desk.py serve --port 8080
 
 A small website on top of the same database: a dashboard for each night, every
 note with filters and sorting, a page per note (terms in plain English, price
-chart, payout calculator, schedule, nightly history), and the run history with
-a button to run the nightly job. It uses only Python's built-in web server, so
-there's nothing extra to install.
+chart, payout calculator, model value with its chart and inputs, schedule,
+nightly history), the **Pricing** page (the method, every input, each bank's
+spread and each note's calibration), and the run history with a button to run
+the nightly job. It uses only Python's built-in web server, so there's nothing
+extra to install. With Docker it's already running at http://localhost:8000.
 
 It listens on 127.0.0.1, so only this computer can open it. The run button
 carries a code that changes each time the server starts, so another website
 can't trigger a run. If the button says "Form expired", reload the page.
 
 It reads the database live, so it shows whatever the latest run wrote, whether
-that run came from cron, the command line or the button.
+that run came from the timer, the command line, Claude or the button.
 
 ### Sharing a snapshot
 
@@ -950,8 +978,8 @@ python3 notes_desk.py export             # the latest night
 python3 notes_desk.py export 2026-11-20  # a particular night
 ```
 
-writes the dashboard, the notes table and every note's page to `export/` as
-plain HTML files, plus that night's two report files. Open `export/index.html`
+writes the dashboard, the notes table, the Pricing page and every note's page
+to `export/` as plain HTML files, plus that night's two report files. Open `export/index.html`
 in any browser: sorting, filters, charts and the payout calculator all work,
 with no server or database. Zip the folder to share it. Each export replaces
 the folder's contents. The code is in
@@ -968,9 +996,9 @@ English, using the app's own numbers. For example:
 - "Summarize last night for an advisor in three sentences."
 - "Which notes have a coupon at risk in the next 30 days?"
 
-**The tools** (in `desk/tools.py`): `book_summary`, `find_notes`, `get_note`,
-`payout_at_moves`, `upcoming_events`, `price_history` and `run_history`, all
-read-only. One more, `run_nightly`, is off unless you turn it on (below).
+**The tools** (in `desk/tools.py`): `book_summary`, `find_notes`, `get_note`
+(including its model value and how it was calibrated), `payout_at_moves`,
+`upcoming_events`, `price_history` and `run_history`, all read-only. One more, `run_nightly`, is off unless you turn it on (below).
 
 **Guardrails:**
 
@@ -990,10 +1018,11 @@ run it yourself.
 ### Claude Code
 
 ```bash
-claude mcp add --transport stdio notes-desk -- python3 /full/path/to/notes_desk/notes_desk.py mcp
+claude mcp add -s user --transport stdio notes-desk -- python3 /full/path/to/notes_desk/notes_desk.py mcp
 claude mcp list        # should show notes-desk as connected
 ```
 
+`-s user` makes the tools available whichever folder you start `claude` in.
 Then start `claude` and ask away (`/mcp` shows the server and its tools).
 
 ### Claude Desktop (Mac, Windows; Linux beta on Ubuntu and Debian only)
