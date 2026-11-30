@@ -391,6 +391,87 @@ def solve_vol(n, schedule, mkt, spread, target, missed=0, lo=0.02, hi=2.0):
     return (lo + hi) / 2
 
 
+# ---------------------------------------------------------------------------
+# The note as a bond plus options
+
+def _nd(x):
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def _undiscounted(kind, f, k, sig, t):
+    """Expected payoff (per unit of the underlier's move x = level / start) of
+    a call, put, digital call or digital put struck at k, when x's forward is
+    f: Black's formula, before discounting."""
+    sd = sig * math.sqrt(t)
+    d1 = (math.log(f / k) + 0.5 * sd * sd) / sd
+    d2 = d1 - sd
+    return {"call": f * _nd(d1) - k * _nd(d2),
+            "put": k * _nd(-d2) - f * _nd(-d1),
+            "digital call": _nd(d2),
+            "digital put": _nd(-d2)}[kind]
+
+
+def replication(n, schedule, mkt, spread):
+    """The note split into a bond and options, each valued with Black-Scholes
+    at the note's own volatility and discounted at the issuer's rate (the
+    bank owes every piece). Returns (pieces, static): each piece a dict with
+    kind ('bond', 'call', 'put', 'digital call', 'digital put'), side (+1
+    bought by the investor, -1 sold), strike (a fraction of the start, None
+    for the bond), amount (dollars per $1,000: the size of an option, or what
+    a digital or the bond pays), date it settles, and value per $1,000.
+
+    For notes paid only at maturity (static=True) the pieces add up exactly to
+    the model value. For notes with coupons or calls they're the note as if it
+    were never called and coupons had no memory; the simulation's value less
+    their total is what the call and memory features are worth."""
+    ahead = remaining_schedule(n, schedule, mkt.date)
+    final = next((d for d, k in ahead if "maturity" in k), None)
+    if final is None:
+        raise PricingError("no final valuation date left")
+    start = float(n["initial_level"])
+    x0 = mkt.spot / start
+
+    def piece(kind, side, strike, amount, obs, pay=None):
+        t = max((obs - mkt.date).days / YEAR, 1e-6)
+        tp = max(((pay or obs) - mkt.date).days / YEAR, t)
+        df = mkt.curve.discount(tp, spread)
+        if kind == "bond":
+            v = amount * df
+        else:
+            f = x0 * math.exp((mkt.curve.rate(t) - mkt.div) * t)
+            v = amount * df * _undiscounted(kind, f, strike, mkt.vol, t)
+        return {"kind": kind, "side": side, "strike": strike, "amount": amount,
+                "date": pay or obs, "value": side * v}
+
+    mat, t = n["maturity_date"], n["note_type"]
+    out = [piece("bond", 1, None, 1000.0, final, mat)]
+    part = float(n["participation"]) if n.get("participation") is not None else 0.0
+    if t in ("buffered", "trigger_growth", "protected") and part:
+        out.append(piece("call", 1, 1.0, 1000 * part, final, mat))
+        if n.get("cap_pct") is not None:
+            out.append(piece("call", -1, 1 + float(n["cap_pct"]) / part, 1000 * part, final, mat))
+    if t == "buffered":
+        buf = float(n["buffer_pct"])
+        down = float(n["downside_rate"]) if n.get("downside_rate") is not None else 1.0
+        out.append(piece("put", -1, 1 - buf, 1000 * down, final, mat))
+        floor = 1 - buf - 1 / down          # where the loss would pass $1,000; the payout stops at zero
+        if floor > 0:
+            out.append(piece("put", 1, floor, 1000 * down, final, mat))
+    elif t in ("income", "trigger_growth"):
+        b = float(n["barrier_pct"])
+        # Below the barrier the investor gets the level itself: lose the put's
+        # (barrier - level) and the jump (1 - barrier) at the barrier.
+        out.append(piece("put", -1, b, 1000.0, final, mat))
+        out.append(piece("digital put", -1, b, 1000 * (1 - b), final, mat))
+    coupon = coupon_per_period(n, schedule)
+    if t == "income" and coupon:
+        cb = float(n["coupon_barrier_pct"] if n.get("coupon_barrier_pct") is not None else n["barrier_pct"])
+        for d, kinds in ahead:
+            if "coupon" in kinds:
+                out.append(piece("digital call", 1, cb, 1000 * coupon, d, mat if d == final else None))
+    return out, maturity_only(n, schedule)
+
+
 def bs_call(s, k, t, r, q, sig):
     """Black-Scholes call, for the tests."""
     d1 = (math.log(s / k) + (r - q + 0.5 * sig * sig) * t) / (sig * math.sqrt(t))

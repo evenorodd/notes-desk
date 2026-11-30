@@ -133,7 +133,8 @@ into its payout, so its value is:
 | Buffered with a call | 2 | Simulation, as above | lowers the value |
 
 Each note also gets how its value moves per 1% move in the underlier and per
-volatility point. The website's **Pricing** page shows every input.
+volatility point, and its page shows it as a bond plus options (README.md,
+"Each note as a bond plus options"). The website's **Pricing** page shows every input.
 
 The market's volatility comes from VIX, VXN and RVX for the three indexes, and
 from recent prices (recent weeks weighted most) for single stocks, plus an
@@ -158,9 +159,11 @@ run. Only your own computer can open it.
 - **Notes:** every note in one table, with its model value. Filter by type or
   underlier, search, and click any column to sort.
 - **One note** (click a CUSIP): its terms in plain English, a chart of the
-  underlier against the note's start, barrier or buffer and call levels, a
-  payout calculator (drag to see what $1,000 pays at any move), its model value
-  with a chart and every input, the schedule, and its history night by night.
+  underlier against the note's start, barrier or buffer, call and cap levels, a
+  payout calculator (drag to see what $1,000 pays at any move, with the cap and
+  the buffer or barrier marked), its model value with a chart and every input,
+  the note taken apart into a bond plus options (each with its strike and
+  value), the schedule, and its history night by night.
 - **Pricing:** how model values are worked out (with the formulas), and every
   input: each underlier's volatility and dividend yield, the Treasury curve,
   each bank's spread, and each note's calibration (its bank's volatility next

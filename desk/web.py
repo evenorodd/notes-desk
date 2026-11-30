@@ -182,6 +182,7 @@ h2 { font-size: 15px; margin: 0 0 10px; }
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+table.wrap td { white-space: normal; }
 th { color: var(--muted); font-weight: 550; font-size: 12px; background: var(--panel); position: sticky; top: 0; }
 th.sortable { cursor: pointer; user-select: none; }
 th.sortable:hover { color: var(--text); }
@@ -229,6 +230,7 @@ svg .lvl.start { stroke: var(--muted); } svg .lvl.prot { stroke: var(--bad); }
 svg .lvl.call { stroke: var(--good); } svg .lvl.coupon { stroke: var(--warn); }
 svg text.lvl-start { fill: var(--muted); } svg text.lvl-prot { fill: var(--bad); }
 svg text.lvl-call { fill: var(--good); } svg text.lvl-coupon { fill: var(--warn); }
+svg .lvl.cap { stroke: var(--accent); } svg text.lvl-cap { fill: var(--accent); }
 svg .payoff { stroke: var(--chart-line); fill: none; stroke-width: 2.2; }
 svg .par { stroke: var(--muted); stroke-dasharray: 3 3; }
 svg .marker { stroke: var(--text); stroke-width: 1; stroke-dasharray: 2 3; }
@@ -620,8 +622,26 @@ def svg_price_chart(points, levels, width=640, height=260):
     return "".join(out)
 
 
-def svg_payoff(curve, today_move, width=640, height=260):
-    """Payout per $1,000 at maturity against the underlier's move from its start."""
+def payoff_marks(n):
+    """The payout chart's labelled levels: [(move in %, label, css class)]."""
+    marks = []
+    part = float(n["participation"]) if n.get("participation") is not None else 0.0
+    if n["note_type"] != "income":
+        if n.get("cap_pct") is not None and part:
+            cap = float(n["cap_pct"])
+            marks.append((cap / part * 100, f"Cap: {pct(cap, True, 2)} max, ${1000 * (1 + cap):,.2f}", "cap"))
+        else:
+            marks.append((None, "No cap", "cap"))
+    if n["note_type"] == "buffered":
+        marks.append((-float(n["buffer_pct"]) * 100, f"Buffer {pct(-float(n['buffer_pct']), True, 0)}", "prot"))
+    elif n.get("barrier_pct") is not None:
+        marks.append(((float(n["barrier_pct"]) - 1) * 100, f"Barrier {pct(float(n['barrier_pct']) - 1, True, 0)}", "prot"))
+    return marks
+
+
+def svg_payoff(curve, today_move, width=640, height=260, marks=()):
+    """Payout per $1,000 at maturity against the underlier's move from its start,
+    with dashed lines at the cap and the buffer or barrier."""
     pad_l, pad_r, pad_t, pad_b = 58, 16, 12, 28
     W, H = width - pad_l - pad_r, height - pad_t - pad_b
     mlo, mhi = curve[0][0], curve[-1][0]
@@ -642,6 +662,19 @@ def svg_payoff(curve, today_move, width=640, height=260):
         if mlo <= m <= mhi:
             out.append(f'<text x="{X(m):.1f}" y="{height - 8}" text-anchor="middle">{m:+d}%</text>')
     out.append(f'<line class="par" x1="{pad_l}" x2="{pad_l + W}" y1="{Y(1000):.1f}" y2="{Y(1000):.1f}"/>')
+    row = 0
+    for m, label, cls in marks:
+        if m is None:            # no level to draw, just say so
+            out.append(f'<text class="lvl-{cls}" x="{pad_l + W - 4}" y="{pad_t + H - 8}" text-anchor="end">{esc(label)}</text>')
+            continue
+        if not mlo <= m <= mhi:
+            continue
+        anchor = "end" if X(m) > pad_l + W * 0.6 else "start"
+        dx = -4 if anchor == "end" else 4
+        out.append(f'<line class="lvl {cls}" x1="{X(m):.1f}" x2="{X(m):.1f}" y1="{pad_t}" y2="{pad_t + H}"/>'
+                   f'<text class="lvl-{cls}" x="{X(m) + dx:.1f}" y="{pad_t + H - 8 - 14 * row}" '
+                   f'text-anchor="{anchor}">{esc(label)}</text>')
+        row += 1
     path = " ".join(f"{'M' if i == 0 else 'L'}{X(m):.1f},{Y(float(v)):.1f}" for i, (m, v) in enumerate(curve))
     out.append(f'<path class="payoff" d="{path}"/>')
     if today_move is not None and mlo <= today_move <= mhi:
@@ -727,6 +760,92 @@ def model_value_panel(n, val, vhist, cal, d):
     return "".join(parts)
 
 
+def replication_pieces(conn, n, d, level):
+    """This note as a bond plus options on night d: (pieces, static, vol), or
+    None when it can't be priced (no calibration, no market inputs)."""
+    from . import pricing
+    from .valuation import Inputs
+    if not pricing.available():
+        return None
+    cal = db.rows(conn, "select spread, vol_offset from note_calibrations where note_id = %s", (n["note_id"],))
+    if not cal or level is None:
+        return None
+    spread, offset = float(cal[0][0]), float(cal[0][1] or 0)
+    inputs = Inputs(conn)
+    note = inputs.notes[n["note_id"]]
+    mkt, _ = inputs.market(note, d, level, offset)
+    if mkt is None:
+        return None
+    try:
+        pieces, static = pricing.replication(note, inputs.schedule.get(n["note_id"], []), mkt, spread)
+    except pricing.PricingError:
+        return None
+    return pieces, static, mkt.vol
+
+
+def replication_panel(n, rep, val):
+    """'What it's made of': the bond and options, with what each is worth."""
+    if not rep:
+        return ""
+    pieces, static, vol = rep
+    u, start = esc(n["index_code"]), float(n["initial_level"])
+    prot = "buffer" if n["note_type"] == "buffered" else "barrier"
+
+    def strike(k):
+        return f"{num(start * k)} <span class=\"note\">({pct(k, places=0)} of start)</span>"
+
+    rows, coupons = [], [p for p in pieces if p["kind"] == "digital call"]
+    for p in pieces:
+        k, side, amt = p["strike"], p["side"], p["amount"]
+        if p["kind"] == "bond":
+            what = f"<b>Bond</b> from {esc(n['issuer'])}: pays $1,000 on {p['date']}"
+            rows.append((what, "—", money(amt), p["value"]))
+        elif p["kind"] == "call":
+            what = ("<b>Buy a call</b>: the gain above the start" if side > 0
+                    else "<b>Sell a call</b>: gives up gains past the cap")
+            rows.append((what, strike(k), f"on {money(amt)} of {u}", p["value"]))
+        elif p["kind"] == "put":
+            what = (f"<b>Sell a put</b>: the losses below the {prot}" if side < 0
+                    else "<b>Buy a put</b>: losses stop at $0")
+            rows.append((what, strike(k), f"on {money(amt)} of {u}", p["value"]))
+        elif p["kind"] == "digital put":
+            what = f"<b>Sell a digital put</b>: the protection disappears below the {prot}"
+            rows.append((what, strike(k), f"pays {money(amt, True)} if below", p["value"]))
+    if coupons:
+        c = coupons[0]
+        rows.append((f"<b>Buy {len(coupons)} digital calls</b>: one per coupon date left, each paying the coupon "
+                     f"if {u} is at or above the coupon barrier",
+                     strike(c["strike"]), f"{money(c['amount'], True)} each", sum(p["value"] for p in coupons)))
+    total = sum(p["value"] for p in pieces)
+    body = "".join(f"<tr><td>{w}</td><td class=\"n\">{s}</td><td class=\"n\">{z}</td>"
+                   f"<td class=\"n\">{money(v, True)}</td></tr>" for w, s, z, v in rows)
+    if static:
+        foot = (f'<tr><td><b>Total: the model value</b></td><td></td><td></td>'
+                f'<td class="n"><b>{money(total, True)}</b></td></tr>')
+        lead = "Paid only at maturity, so these pieces are the whole note: they add up exactly to its model value."
+    else:
+        mv = float(val[0]) if val else None
+        feats = [x for x, on in (("the early call", n["autocall_pct"] is not None),
+                                 ("memory coupons", n["note_type"] == "income" and n["memory_coupon"])) if on]
+        foot = f'<tr><td>Total of these pieces</td><td></td><td></td><td class="n">{money(total, True)}</td></tr>'
+        if mv is not None and feats:
+            foot += (f'<tr><td>{esc(" and ".join(feats)).capitalize()}: the rest of the model value</td><td></td><td></td>'
+                     f'<td class="n">{money(mv - total, True)}</td></tr>'
+                     f'<tr><td><b>Model value</b> (from the simulation)</td><td></td><td></td>'
+                     f'<td class="n"><b>{money(mv, True)}</b></td></tr>')
+        lead = (f"These pieces are the note as if {' and '.join(feats) or 'nothing'} didn't exist. "
+                + ("A call can end the note on any call date, which cancels every piece that comes after it, so it "
+                   "can't be written as fixed options; the simulation values it, and the difference is shown below."
+                   if feats else "With no call or memory, they're the whole note."))
+    return (f'<div class="panel"><h2>What it\'s made of: a bond plus options</h2>'
+            f'<p class="note">{lead} Each option is valued with Black–Scholes at the note\'s volatility '
+            f'({pct(vol, places=1)}) and discounted at {esc(n["issuer"])}\'s rate, since the bank owes every piece. '
+            f'<b>Buy</b> = the investor owns it; <b>sell</b> = the investor has sold it to the bank, which is how the '
+            f'note pays for its gains or coupons. Values per $1,000 of the note.</p>'
+            f'<div class="scroll"><table class="wrap"><thead><tr><th>Piece</th><th class="n">Strike</th><th class="n">Size</th>'
+            f'<th class="n">Value</th></tr></thead><tbody>{body}{foot}</tbody></table></div></div>')
+
+
 def pricing_paths():
     from .pricing import PATHS
     return PATHS
@@ -756,14 +875,19 @@ def note_page(conn, cusip, query):
         levels.append(("Barrier" if n["note_type"] != "buffered" else "Buffer", init * n["protection_pct"], "prot"))
     if n["autocall_pct"] is not None:
         levels.append(("Call", init * n["autocall_pct"], "call"))
+    if n["note_type"] != "income" and n["cap_pct"] is not None and n["participation"]:
+        # Where the gain stops: the underlier's level at which the cap is reached.
+        levels.append(("Cap", init * (1 + n["cap_pct"] / n["participation"]), "cap"))
     cb = n["coupon_barrier_pct"]
     if n["note_type"] == "income" and cb is not None and cb != n["barrier_pct"]:
         levels.append(("Coupon", init * cb, "coupon"))
     levels = [(lbl, v, cls) for lbl, v, cls in levels if not (cls == "call" and n["autocall_pct"] == 1)]
 
+    marks = payoff_marks(n)
+    top = max([100] + [min(300, int(m) // 10 * 10 + 30) for m, _, _ in marks if m is not None])
     curve = [(int(m), float(v)) for m, v in db.rows(conn, """
         select m, note_payout_per_1000(n, n.initial_level * (1 + m / 100.0))
-        from notes n, generate_series(-80, 100) m where n.cusip = %s order by m""", (cusip,))]
+        from notes n, generate_series(-80, %s) m where n.cusip = %s order by m""", (top, cusip))]
     today_move = round(float(st[1]) * 100) if st else None
     start_move = max(-80, min(100, today_move if today_move is not None else 0))
 
@@ -809,6 +933,7 @@ def note_page(conn, cusip, query):
                                where c.note_id = %s""",
                       (n["note_id"],))
         cal = cal[0] if cal else None
+    rep = replication_pieces(conn, n, d, st[0]) if val and st else None
 
     hold = db.rows(conn, """select a.household, v.name, h.notional from holdings h
                             join accounts a using (account_id) join advisors v using (advisor_id)
@@ -870,13 +995,14 @@ def note_page(conn, cusip, query):
 {model_value_panel(n, val, vhist, cal, d)}
 <div class="panel"><h2>Payout calculator</h2>
 <p class="note">What $1,000 pays at maturity for a given move in {esc(n["index_code"])} from its start{" (principal only; coupons are paid on top)" if n["note_type"] == "income" else ""}. Drag to try a move.</p>
-{svg_payoff(curve, today_move)}
+{svg_payoff(curve, today_move, marks=marks)}
 <div class="calc"><input type="range" id="move" min="{curve[0][0]}" max="{curve[-1][0]}" step="1" value="{start_move}" data-start="{float(init)}" aria-label="Move from start">
 <span>Move <b id="move-lbl"></b> → level <b id="lvl-out"></b></span><span class="out" id="pay-out"></span></div>
 <script type="application/json" id="curve">{json.dumps(curve)}</script></div>
 <div class="panel"><h2>Nightly history</h2><p class="note">The latest 30 nights.</p>{table_html(["Night", "Close", "Since start", "Cushion", "Per $1,000"], hist_rows, numeric={1, 2, 3, 4})}</div>
 <div class="panel"><h2>Holdings</h2>{table_html(["Household", "Advisor", "Notional"], hold_rows, numeric={2})}</div>
-</div></div>"""
+</div></div>
+{replication_panel(n, rep, val)}"""
     return page(cusip, body, "notes", PAYOFF_JS)
 
 
@@ -930,7 +1056,19 @@ what the rules give.</li>
 $1,052 on average), 13.8% reach maturity and repay $1,000 ($1,118 with coupons), and 16.5% end below the
 barrier ($484). Average: <b>$967.24, ± $1.50</b>, the simulation's margin of error.</p>
 <p>The bank's spread and each note's volatility come from the calibration above. README.md, "Model values",
-has the full working.</p></div></div></div></div>"""
+has the full working.</p></div></div></div></div>
+<div class="panel"><h2>Each note as a bond plus options</h2><div class="plain">
+<p>Every note can be taken apart into a bond from the bank and a set of options on the underlier. Each note's page
+shows its own pieces, with strikes, sizes and what each is worth. The recipes, with levels as a share of the start:</p>
+<table class="wrap"><thead><tr><th>Note type</th><th>The investor owns</th><th>The investor has sold</th></tr></thead><tbody>
+<tr><td>Buffered (e.g. 15% buffer, +20% cap)</td><td>A bond paying $1,000; a call at 100%</td><td>A call at 120% (the cap); a put at 85% (losses past the buffer)</td></tr>
+<tr><td>Principal-protected</td><td>A bond paying $1,000; a call at 100%</td><td>A call at the cap, if there is one</td></tr>
+<tr><td>Trigger growth (e.g. 70% barrier)</td><td>A bond paying $1,000; a call at 100%</td><td>A call at the cap; a put at 70%; a digital put at 70% paying $300 (the protection disappearing)</td></tr>
+<tr><td>Income (e.g. 70% barrier)</td><td>A bond paying $1,000; a digital call for each coupon (pays the coupon if at or above the coupon barrier)</td><td>A put and a digital put at the barrier, as above</td></tr></tbody></table>
+<p>The sold options pay for the bought ones: that's how a note offers a buffer, a cap or a high coupon. For notes paid
+only at maturity the pieces add up exactly to the model value. An <b>early call</b> can end a note on any call date,
+cancelling every piece after it, so it can't be written as fixed options: the simulation values it, and each note's
+page shows what it adds or takes away. Memory coupons work the same way.</p></div></div>"""
     if not has_pricing(conn) or d is None:
         return page("Pricing", intro + '<div class="panel"><p class="empty">No model values yet. Run '
                     '<span class="mono">python3 notes_desk.py pricing-setup</span> once.</p></div>', "pricing")

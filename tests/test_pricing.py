@@ -124,6 +124,45 @@ class MonteCarlo(unittest.TestCase):
 
 
 @unittest.skipUnless(P.available(), "numpy isn't installed")
+class BondPlusOptions(unittest.TestCase):
+    """The note split into a bond and options (shown on each note's page)."""
+
+    def total(self, n, sched, mkt, spread=0.004):
+        pieces, static = P.replication(n, sched, mkt, spread)
+        return sum(p["value"] for p in pieces), static, pieces
+
+    def test_pieces_add_up_to_the_model_value(self):
+        for n in [note(buffer_pct=0.15, cap_pct=0.20),
+                  note(buffer_pct=0.10, cap_pct=0.35, participation=1.5),
+                  note(buffer_pct=0.10, downside_rate=1 / 0.9),           # payout hits zero at the bottom
+                  note(note_type="protected", cap_pct=0.30, participation=0.8),
+                  note(note_type="protected"),
+                  note(note_type="trigger_growth", barrier_pct=0.7, cap_pct=0.25)]:
+            sched = schedule_at_maturity(n)
+            for mkt in (market(vol=0.18, div=0.012), market(spot=80, vol=0.35), market(spot=125, vol=0.25)):
+                got, static, _ = self.total(n, sched, mkt)
+                self.assertTrue(static)
+                self.assertAlmostEqual(got, P.value(n, sched, mkt, 0.004)[0], places=6, msg=str(n))
+
+    def test_buffered_pieces(self):
+        n = note(buffer_pct=0.15, cap_pct=0.20)
+        _, _, pieces = self.total(n, schedule_at_maturity(n), market())
+        self.assertEqual([(p["kind"], p["side"], p["strike"]) for p in pieces],
+                         [("bond", 1, None), ("call", 1, 1.0), ("call", -1, 1.2), ("put", -1, 0.85)])
+
+    def test_income_note_without_a_call_matches_the_simulation(self):
+        # No call and no memory: the static pieces are the whole note.
+        n = note(note_type="income", coupon_rate=0.10, barrier_pct=0.7)
+        sched = schedule_every(n, 3, kinds_before=("coupon",))
+        mkt = market(vol=0.25)
+        got, static, pieces = self.total(n, sched, mkt)
+        mc, err = P.value_mc(n, sched, mkt, 0.004, paths=200000)
+        self.assertFalse(static)
+        self.assertEqual(sum(p["kind"] == "digital call" for p in pieces), len(sched))
+        self.assertLess(abs(got - mc), 4 * err + 0.05)
+
+
+@unittest.skipUnless(P.available(), "numpy isn't installed")
 class Calibration(unittest.TestCase):
     def test_spread_reproduces_the_estimated_value(self):
         for n, sched in [

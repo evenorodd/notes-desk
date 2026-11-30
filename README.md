@@ -773,6 +773,28 @@ The same answer comes from options: the note is a bond plus a call at 100,
 minus a call at 120 (the cap), minus a put at 85 (the loss past the buffer),
 each priced with Black–Scholes. The tests check the two methods agree.
 
+### Each note as a bond plus options
+
+Every note's page splits it into these pieces (`replication` in
+`desk/pricing.py`), each with its strike, size and value per $1,000. Each
+option uses the note's own volatility and is discounted at the bank's rate,
+since the bank owes every piece. Levels are a share of the start:
+
+| Note type | The investor owns | The investor has sold |
+|---|---|---|
+| Buffered | A bond paying $1,000; calls at 100% (× participation) | Calls at the cap; puts at the buffer (× the downside rate) |
+| Principal-protected | A bond paying $1,000; calls at 100% | Calls at the cap, if there is one |
+| Trigger growth | A bond paying $1,000; calls at 100% | Calls at the cap; a put at the barrier; a digital put at the barrier paying $1,000 × (1 − barrier) |
+| Income | A bond paying $1,000; one digital call per coupon date, paying the coupon if at or above the coupon barrier | A put and a digital put at the barrier, as above |
+
+The sold options pay for the bought ones. For notes paid only at maturity the
+pieces add up exactly to the model value (the tests check it, and on the real
+book every one agrees to within half a cent). An early call can end a note on
+any call date, cancelling every piece after it, so it can't be written as fixed
+options: the page shows the pieces as if there were no call, and the
+simulation's value less their total is what the call (and any memory coupon)
+adds or takes away.
+
 ### Simulation, for notes with coupons or calls
 
 When coupons or calls are involved, the path matters, not just where it ends,
@@ -958,8 +980,9 @@ python3 notes_desk.py serve --port 8080
 
 A small website on top of the same database: a dashboard for each night, every
 note with filters and sorting, a page per note (terms in plain English, price
-chart, payout calculator, model value with its chart and inputs, schedule,
-nightly history), the **Pricing** page (the method, every input, each bank's
+chart, payout calculator with the cap and buffer or barrier marked, model value
+with its chart and inputs, the note as a bond plus options, schedule, nightly
+history), the **Pricing** page (the method, every input, each bank's
 spread and each note's calibration), and the run history with a button to run
 the nightly job. It uses only Python's built-in web server, so there's nothing
 extra to install. With Docker it's already running at http://localhost:8000.
