@@ -397,18 +397,34 @@ def skewed_vol(n, atm_vol, spot, is_index):
     return atm_vol + SKEW_PER_10PCT["index" if is_index else "stock"] * below * 10
 
 
-def solve_vol(n, schedule, mkt, spread, target, missed=0, lo=0.02, hi=2.0):
+# Volatilities tried first when solving, to find where the answer lies.
+VOL_GRID = (0.02, 0.03, 0.04, 0.05, 0.06, 0.08, 0.10, 0.12, 0.15, 0.18, 0.21, 0.25, 0.30, 0.35,
+            0.40, 0.50, 0.60, 0.75, 0.90, 1.10, 1.35, 1.65, 2.0)
+
+
+def solve_vol(n, schedule, mkt, spread, target, missed=0):
     """The volatility at which the model value equals `target` (the issuer's
-    estimated value), holding the spread. Bisection: values rise or fall
-    steadily with volatility, and Monte Carlo uses the same random numbers
-    at every step, so it's smooth."""
+    estimated value), holding the spread.
+
+    A note's value doesn't always move one way with volatility: a capped
+    buffered note gains value from 2% to about 10% (the cap hardly bites, the
+    buffer is rarely reached) and loses it above. So the value is first worked
+    out on a grid from 2% to 200%; every stretch where it crosses the target
+    holds an answer, and the one nearest the market's volatility is used.
+    Then bisection narrows that stretch down. Monte Carlo uses the same random
+    numbers at every step, so the value is smooth in volatility."""
     def v(sig):
         return value(n, schedule, mkt.bumped(vol=sig - mkt.vol), spread, missed)[0]
-    v_lo, v_hi = v(lo), v(hi)
-    rising = v_hi > v_lo
-    if not min(v_lo, v_hi) <= float(target) <= max(v_lo, v_hi):
-        raise PricingError(f"no volatility between {lo:.0%} and {hi:.0%} gives {float(target):,.2f} "
-                           f"(the model ranges from {min(v_lo, v_hi):,.2f} to {max(v_lo, v_hi):,.2f})")
+    target = float(target)
+    grid = [(s, v(s)) for s in VOL_GRID]
+    found = [(a, b, fa, fb) for (a, fa), (b, fb) in zip(grid, grid[1:])
+             if min(fa, fb) <= target <= max(fa, fb)]
+    if not found:
+        low, high = min(f for _, f in grid), max(f for _, f in grid)
+        raise PricingError(f"no volatility between {VOL_GRID[0]:.0%} and {VOL_GRID[-1]:.0%} gives {target:,.2f} "
+                           f"(the model ranges from {low:,.2f} to {high:,.2f})")
+    lo, hi, f_lo, f_hi = min(found, key=lambda x: abs((x[0] + x[1]) / 2 - mkt.vol))
+    rising = f_hi > f_lo
     for _ in range(30):              # to within 0.0000002 of a volatility point
         mid = (lo + hi) / 2
         if (v(mid) < float(target)) == rising:

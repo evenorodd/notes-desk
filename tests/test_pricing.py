@@ -7,6 +7,7 @@ the value it was solved from.
 
 import datetime
 import math
+import statistics
 import unittest
 
 from desk import pricing as P
@@ -324,6 +325,21 @@ class IssuerCalibration(unittest.TestCase):
         self.assertFalse(V.is_anchor(cd, schedule_at_maturity(cd)))
         self.assertEqual(V.INSURED_SPREAD, 0.0)
 
+    def test_value_that_rises_then_falls_with_volatility(self):
+        # A capped buffered note gains value from 2% to ~10% volatility, then loses it.
+        # Its estimated value can sit below its value at 2% and still have an answer,
+        # and when two volatilities give it, the one nearer the market's is used.
+        n = note(buffer_pct=0.15, cap_pct=0.25)
+        sched = schedule_at_maturity(n)
+        mkt = market(vol=0.20, div=0.012, rate=0.038)
+        at = lambda sig: P.value(n, sched, mkt.bumped(vol=sig - mkt.vol), 0.004)[0]
+        self.assertLess(at(0.02), at(0.10))                     # it does rise first
+        target = at(0.21)
+        self.assertLess(target, at(0.02))                       # below its value at 2%
+        self.assertAlmostEqual(P.solve_vol(n, sched, mkt, 0.004, target), 0.21, places=5)
+        both = at(0.05)                                         # reached at 5% and again higher up
+        self.assertGreater(P.solve_vol(n, sched, mkt, 0.004, both), 0.10)
+
     def test_unreachable_value_says_so(self):
         n = note(note_type="protected", cap_pct=0.30)        # its value hardly moves with volatility
         with self.assertRaises(P.PricingError) as e:
@@ -370,3 +386,63 @@ class IssuerCalibration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(P.available(), "numpy isn't installed")
+class WorkedExample(unittest.TestCase):
+    """The calibration example in README.md ("Worked example: Morgan Stanley")
+    and on the Pricing page: two real notes, each with the Treasury rate for its
+    own maturity. If this fails, the numbers in both need updating."""
+
+    def test_step_1_the_banks_spread(self):
+        d = datetime.date(2026, 9, 16)
+        a = note(note_type="protected", initial_level=7551.81, trade_date=d,
+                 maturity_date=datetime.date(2032, 10, 5), cap_pct=0.6155)
+        sched = [(datetime.date(2032, 9, 30), {"maturity"})]
+        mkt = market(spot=7551.81, vol=0.1771, div=0.012, rate=0.04843, date=d)
+        self.assertAlmostEqual(P.expected_final(a, mkt, (datetime.date(2032, 9, 30) - d).days / P.YEAR),
+                               1236.87, places=2)
+        spread = P.solve_spread(a, sched, mkt, 939.00)
+        self.assertAlmostEqual(spread * 1e4, -29.45, places=2)
+        for vol, worth in ((0.1371, 944.32), (0.2171, 932.58)):
+            self.assertAlmostEqual(P.value(a, sched, mkt.bumped(vol=vol - 0.1771), spread)[0], worth, places=2)
+        anchors = [-42.01, -29.57, -29.49, -27.58, -23.93, -22.79, -18.67, 0.27]
+        self.assertAlmostEqual(statistics.median(anchors), -25.755, places=3)
+
+    def test_step_2_the_notes_volatility(self):
+        d = datetime.date(2026, 11, 13)
+        b = note(note_type="trigger_growth", initial_level=7561.67, trade_date=d,
+                 maturity_date=datetime.date(2032, 12, 3), participation=1.45, cap_pct=0.85, barrier_pct=0.85)
+        sched = [(datetime.date(2032, 11, 30), {"maturity"})]
+        mkt = market(spot=7561.67, vol=0.253, div=0.012, rate=0.04955, date=d)
+        at = lambda sig: P.value(b, sched, mkt.bumped(vol=sig - 0.253), -0.002575)[0]
+        for vol, worth in ((0.253, 868.86), (0.18, 942.77), (0.21, 912.80), (0.195, 927.89)):
+            self.assertAlmostEqual(at(vol), worth, places=2)
+        t_obs = (datetime.date(2032, 11, 30) - d).days / P.YEAR
+        for vol, average in ((0.253, 1155.00), (0.180888, 1252.10)):
+            self.assertAlmostEqual(P.expected_final(b, mkt.bumped(vol=vol - 0.253), t_obs), average, places=2)
+        self.assertAlmostEqual(mkt.curve.discount(2212 / P.YEAR, -0.002575), 0.75225, places=5)
+        self.assertAlmostEqual(P.solve_vol(b, sched, mkt, -0.002575, 941.90) * 100, 18.0888, places=4)
+
+    def test_step_3_a_night_after(self):
+        # November 30, 2026: S&P 500 7,344.73, VIX 23.81%, Treasury 4.739%; the app showed $891.47.
+        d = datetime.date(2026, 11, 30)
+        b = note(note_type="trigger_growth", initial_level=7561.67, trade_date=datetime.date(2026, 11, 13),
+                 maturity_date=datetime.date(2032, 12, 3), participation=1.45, cap_pct=0.85, barrier_pct=0.85)
+        sched = [(datetime.date(2032, 11, 30), {"maturity"})]
+        market_vol = P.skewed_vol(b, 0.2381, 7344.73, True)
+        self.assertAlmostEqual(market_vol * 100, 28.806, places=3)
+        vol = market_vol + (0.18087 - 0.253)                      # the gap from step 2, as the app stored it
+        mkt = market(spot=7344.73, vol=vol, div=0.012, rate=0.04739, date=d)
+        self.assertAlmostEqual(P.expected_final(b, mkt, 2192 / P.YEAR), 1167.23, places=2)
+        self.assertAlmostEqual(mkt.curve.discount(2195 / P.YEAR, -0.0025755), 0.76376, places=5)
+        self.assertAlmostEqual(P.value(b, sched, mkt, -0.0025755)[0], 891.48, places=2)
+
+    def test_checking_the_chances(self):
+        from statistics import NormalDist
+        z = NormalDist().cdf
+        m, s = (0.04843 - 0.012 - 0.1771 ** 2 / 2) * (2206 / P.YEAR), 0.1771 * math.sqrt(2206 / P.YEAR)
+        self.assertAlmostEqual(z((0 - m) / s), 0.3867, places=4)
+        self.assertAlmostEqual(z((math.log(1.6155) - m) / s), 0.7921, places=4)
+        zone = math.exp(m + s * s / 2) * (z((math.log(1.6155) - m) / s - s) - z((0 - m) / s - s))
+        self.assertAlmostEqual(1000 * zone, 514.30, places=2)
