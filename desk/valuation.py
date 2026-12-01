@@ -33,6 +33,9 @@ from .textable import table
 DIVIDENDS_CSV = NOTES_DIR / "dividend_yields.csv"
 ESTIMATES_CSV = NOTES_DIR / "estimated_values.csv"
 RATES_STALE_DAYS = 10        # use the latest Treasury curve within this many days
+# Market-linked CDs are FDIC-insured deposits: discounted at the Treasury rate,
+# with no bank spread (the insurance covers up to $250,000 per depositor).
+INSURED_SPREAD = 0.0
 MODEL = "issuer spread (protected notes) + implied vol"
 INDEXES = {"SPX", "NDX", "RTY"}
 # A bank spread outside this range isn't believable. A little below Treasuries
@@ -118,6 +121,11 @@ class Inputs:
         self.curves = curves
         self._built = {}
 
+    def first_close(self, code):
+        """The first date with a close for this underlier (the start of the history)."""
+        series = self.closes.get(code)
+        return series[0][0] if series else datetime.date.max
+
     def curve(self, d):
         """The latest Treasury curve on or before d (within RATES_STALE_DAYS)."""
         import bisect
@@ -193,7 +201,8 @@ def is_anchor(n, schedule):
     pins down the bank's spread: principal-protected notes. (Buffered notes are
     short a put at the buffer: on real data they move $4-5 per volatility
     point, as much as income notes, so they can't separate the two.)"""
-    return n["note_type"] == "protected" and pricing.maturity_only(n, schedule)
+    return (n["note_type"] == "protected" and not n.get("fdic_insured")
+            and pricing.maturity_only(n, schedule))
 
 
 def issuer_spreads(conn, inputs, traded):
@@ -249,18 +258,36 @@ def calibrate(conn, inputs, upto):
     for n in sorted(traded, key=lambda n: n["trade_date"]):
         nid = n["note_id"]
         anchor = nid in own_spread
-        spread = own_spread[nid] if anchor else spreads[n["issuer_id"]]
+        insured = bool(n.get("fdic_insured"))
+        spread = INSURED_SPREAD if insured else own_spread[nid] if anchor else spreads[n["issuer_id"]]
         if nid in done and abs(float(done[nid]) - spread) < 1e-7:
             continue
         db.run(conn, "delete from note_calibrations where note_id = %s", (nid,))
         mkt, why = inputs.market(n, n["trade_date"], n["initial_level"])
-        if mkt is None:
-            problems.append(f"{n['cusip']}: can't calibrate: {why}")
-            continue
         sched = inputs.schedule.get(nid, [])
         ev = inputs.estimates.get(n["cusip"])
+        if mkt is None:
+            if n["trade_date"] < inputs.first_close(n["index_code"]):
+                # Priced before the price history begins (an older note still in
+                # the book): no trade-date inputs to match, so it's valued at the
+                # market's volatility with its bank's spread, and flagged.
+                db.run(conn, """insert into note_calibrations (note_id, estimated_value, spread, source,
+                                    vol_offset, model, flag)
+                                values (%s, %s, %s, 'before the history', 0, %s, %s)""",
+                       (nid, ev, spread, MODEL, "traded before the price history begins: the market's "
+                                                 "volatility, unadjusted"))
+            else:
+                problems.append(f"{n['cusip']}: can't calibrate: {why}")
+            continue
         implied, source, flag = mkt.vol, "filing", None
-        if anchor:
+        if insured:
+            source = "insured"
+            if ev is not None:
+                try:
+                    implied = pricing.solve_vol(n, sched, mkt, spread, ev)
+                except pricing.PricingError as e:
+                    source, flag = "no match", f"{e}; the market's volatility is used, unadjusted"
+        elif anchor:
             source = "anchor"
             if not SPREAD_BAND[0] <= spread <= SPREAD_BAND[1]:
                 flag = (f"its own spread, {spread * 10000:,.0f} bp, is outside the believable range "

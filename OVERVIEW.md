@@ -37,7 +37,7 @@ code from GitHub on Windows, Mac and Linux.
 
 | Folder / file | What's in it | Do you edit it? |
 |---|---|---|
-| `real_notes/` | The 75 notes' terms from SEC filings (`notes.csv`), their check dates (`observation_dates.csv`), a template for adding notes, and two pricing inputs: each issuer's estimated value (`estimated_values.csv`) and dividend yields (`dividend_yields.csv`) | Notes only through `add-notes`; the pricing inputs by hand |
+| `real_notes/` | The 88 notes' terms from SEC filings (`notes.csv`), their check dates (`observation_dates.csv`), a template for adding notes, and two pricing inputs: each issuer's estimated value (`estimated_values.csv`) and dividend yields (`dividend_yields.csv`) | Notes only through `add-notes`; the pricing inputs by hand |
 | `feeds/` | One price file per trading day since January 2, 2026 (`closes_DATE.csv`), the record of what was loaded; plus pricing inputs: Treasury rates (`rates_YEAR.csv`), VIX/VXN/RVX (`vols_YEAR.csv`), 2025's closes (`history_2025.csv`), and any stock splits (`splits.csv`) | Only to fix a bad price, or to mark a split handled |
 | `reports/` | The output: the morning report and the every-note CSV for each night | No, you read these |
 | `export/` | A shareable copy of the website for one night (made by `export`) | No |
@@ -127,9 +127,12 @@ into its payout, so its value is:
 
 | Note type | Notes | Method | More volatility... |
 |---|---|---|---|
-| Buffered | 48 | Exact formula: only the final price matters, so it's payout × probability, summed over every final price (the same answer as a bond plus calls and puts priced with Black–Scholes) | lowers the value |
-| Principal-protected | 10 | Exact formula: a bond plus a call | raises the value |
-| Income (coupons, calls) | 15 | Simulation: 20,000 possible paths, the rules applied on every check date, then averaged | lowers it, strongly |
+| Buffered (2 with no buffer) | 50 | Exact formula: only the final price matters, so it's payout × probability, summed over every final price (the same answer as a bond plus calls and puts priced with Black–Scholes) | lowers the value |
+| Principal-protected (1 a market-linked CD) | 12 | Exact formula: a bond plus a call (an insured deposit, for the CD) | raises the value |
+| Income (coupons, calls) | 16 | Simulation: 20,000 possible paths, the rules applied on every check date, then averaged | lowers it, strongly |
+| Dual directional | 3 | Exact formula | lowers the value |
+| Trigger growth | 3 | Exact formula; simulation for the 2 with a call | lowers the value |
+| Digital | 2 | Exact formula | lowers the value |
 | Buffered with a call | 2 | Simulation, as above | lowers the value |
 
 Each note also gets how its value moves per 1% move in the underlier and per

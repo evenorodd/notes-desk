@@ -22,7 +22,7 @@ from decimal import Decimal
 
 from . import DeskError, db, market_today
 
-TYPES = ("income", "buffered", "trigger_growth", "protected")
+TYPES = ("income", "buffered", "trigger_growth", "protected", "dual_directional", "digital")
 
 
 # --- helpers ---------------------------------------------------------------------
@@ -169,13 +169,17 @@ def get_note(conn, cusip, date=None):
         select n.cusip, i.name as issuer, n.note_type, n.index_code as underlier, x.name as underlier_name,
                n.trade_date, n.maturity_date, n.initial_level as start_level,
                round(n.coupon_rate * 100, 4) as coupon_rate_pct_per_year,
-               round(coalesce(n.coupon_barrier_pct, n.barrier_pct) * 100, 2) as coupon_barrier_pct,
+               case when n.note_type = 'income'
+                    then round(coalesce(n.coupon_barrier_pct, n.barrier_pct) * 100, 2) end as coupon_barrier_pct,
                n.memory_coupon, round(n.barrier_pct * 100, 2) as barrier_pct,
                round(n.buffer_pct * 100, 2) as buffer_pct, n.downside_rate,
                n.participation, round(n.cap_pct * 100, 4) as cap_pct,
+               round(n.digital_return * 100, 4) as digital_return_pct,
+               round(coalesce(n.digital_level_pct, case when n.note_type = 'digital' then 1 end) * 100, 2)
+                   as digital_level_pct,
                round(n.autocall_pct * 100, 2) as call_trigger_pct,
                round(n.call_premium * 100, 4) as call_premium_pct,
-               n.status, n.closed_date, n.source_url as sec_filing
+               n.fdic_insured, n.status, n.closed_date, n.source_url as sec_filing
         from notes n join issuers i using (issuer_id) join indices x using (index_code)
         where n.note_id = %s""", (note_id,))[0]
     terms = {k: v for k, v in terms.items() if v is not None}

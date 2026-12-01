@@ -18,7 +18,7 @@ from . import DeskError, tools
 SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
 INSTRUCTIONS = (
-    "Tools for a book of structured notes (income/autocallable, buffered, principal-protected) valued "
+    "Tools for a book of structured notes (income/autocallable, buffered, trigger growth, principal-protected, dual directional, digital) valued "
     "nightly against closing prices. All tools are read-only except run_nightly, when it is offered. "
     "Take every number from a tool, never work "
     "out a payout yourself: use payout_at_moves. Percentages come back in percent. 'Cushion' is how much "

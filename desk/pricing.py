@@ -68,19 +68,50 @@ def payout_per_1000(n, level):
                      np.where(x >= float(n["barrier_pct"]), 1.0, x))
     elif t == "protected":
         r = 1 + np.minimum(part * np.maximum(x - 1, 0), cap)
+    elif t in ("dual_directional", "digital"):
+        prot = protection_pct(n)
+        if n.get("buffer_pct") is not None:
+            down = float(n["downside_rate"]) if n.get("downside_rate") is not None else 1.0
+            below = 1 + (x - 1 + float(n["buffer_pct"])) * down
+        else:
+            below = x                                 # a barrier: the full loss from the start
+        if t == "dual_directional":
+            up = (1 + float(n["digital_return"]) if n.get("digital_return") is not None
+                  else 1 + np.minimum(part * (x - 1), cap))
+            r = np.where(x >= 1, up, np.where(x >= prot, 1 + (1 - x), below))
+        else:
+            r = np.where(x >= digital_level(n), 1 + float(n["digital_return"]),
+                         np.where(x >= prot, 1.0, below))
     else:
         raise PricingError(f"no payout rule for note type {t!r}")
     return 1000 * np.maximum(r, 0)
 
 
+def protection_pct(n):
+    """Where the downside starts, as a fraction of the start (None for protected
+    notes): the barrier, or the start less the buffer."""
+    if n["note_type"] == "protected":
+        return None
+    if n["note_type"] == "buffered" or (n["note_type"] in ("dual_directional", "digital")
+                                        and n.get("buffer_pct") is not None):
+        return 1 - float(n["buffer_pct"])
+    return float(n["barrier_pct"]) if n.get("barrier_pct") is not None else None
+
+
+def digital_level(n):
+    """Digital notes: the level (fraction of the start) at or above which the
+    fixed return is paid."""
+    return float(n["digital_level_pct"]) if n.get("digital_level_pct") is not None else 1.0
+
+
 def kinks(n):
     """Levels (as a fraction of the start) where the payout bends or jumps."""
     t, k = n["note_type"], [1.0]
-    if n.get("barrier_pct") is not None:
-        k.append(float(n["barrier_pct"]))
-    if t == "buffered":
-        k.append(1 - float(n["buffer_pct"]))
-    if n.get("cap_pct") is not None and n.get("participation"):
+    if protection_pct(n) is not None:
+        k.append(protection_pct(n))
+    if t == "digital":
+        k.append(digital_level(n))
+    if n.get("cap_pct") is not None and n.get("participation") and n.get("digital_return") is None:
         k.append(1 + float(n["cap_pct"]) / float(n["participation"]))
     return sorted(set(x for x in k if x > 0))
 
@@ -353,12 +384,8 @@ SKEW_PER_10PCT = {"index": 0.04, "stock": 0.02}
 
 def protection_level(n):
     """Where the note's downside starts, as a level, or None (protected notes)."""
-    start = float(n["initial_level"])
-    if n["note_type"] == "buffered":
-        return start * (1 - float(n["buffer_pct"]))
-    if n["note_type"] in ("income", "trigger_growth") and n.get("barrier_pct") is not None:
-        return start * float(n["barrier_pct"])
-    return None
+    p = protection_pct(n)
+    return None if p is None else float(n["initial_level"]) * p
 
 
 def skewed_vol(n, atm_vol, spot, is_index):
@@ -463,6 +490,35 @@ def replication(n, schedule, mkt, spread):
         # (barrier - level) and the jump (1 - barrier) at the barrier.
         out.append(piece("put", -1, b, 1000.0, final, mat))
         out.append(piece("digital put", -1, b, 1000 * (1 - b), final, mat))
+    elif t in ("dual_directional", "digital"):
+        prot = protection_pct(n)
+        buffered = n.get("buffer_pct") is not None
+        down = (float(n["downside_rate"]) if n.get("downside_rate") is not None else 1.0) if buffered else 1.0
+        # With a barrier, everything from the start down is lost below it: the
+        # extra jump (1 - barrier) on top of the losses past it.
+        jump = 0.0 if buffered else 1 - prot
+        if t == "dual_directional":
+            dr = n.get("digital_return")
+            if dr is not None:
+                out.append(piece("digital call", 1, 1.0, 1000 * float(dr), final, mat))
+            elif part:
+                out.append(piece("call", 1, 1.0, 1000 * part, final, mat))
+                if n.get("cap_pct") is not None:
+                    out.append(piece("call", -1, 1 + float(n["cap_pct"]) / part, 1000 * part, final, mat))
+            # The fall paid as a gain down to the buffer or barrier: a put at the
+            # start, less a put at the protection level (which also pays for the
+            # losses past it), less the gain falling away below it.
+            out.append(piece("put", 1, 1.0, 1000.0, final, mat))
+            out.append(piece("put", -1, prot, 1000 * (1 + down), final, mat))
+            out.append(piece("digital put", -1, prot, 1000 * ((1 - prot) + jump), final, mat))
+        else:
+            out.append(piece("digital call", 1, digital_level(n), 1000 * float(n["digital_return"]), final, mat))
+            out.append(piece("put", -1, prot, 1000 * down, final, mat))
+            if jump:
+                out.append(piece("digital put", -1, prot, 1000 * jump, final, mat))
+        floor = prot - 1 / down if buffered else 0     # where the payout would pass zero
+        if floor > 0:
+            out.append(piece("put", 1, floor, 1000 * down, final, mat))
     coupon = coupon_per_period(n, schedule)
     if t == "income" and coupon:
         cb = float(n["coupon_barrier_pct"] if n.get("coupon_barrier_pct") is not None else n["barrier_pct"])

@@ -169,4 +169,45 @@ begin
         end if;
     end;
 
+    -- No protection: Morgan Stanley PLUS 61781EPH3, 3x the gain up to $1,163.20, the full loss below.
+    declare
+        m notes;
+    begin
+        select * into m from notes where cusip = '61781EPH3';
+        if m.note_id is not null then
+            assert note_payout_per_1000(m, m.initial_level * 1.03) = 1090.00, 'PLUS +3% should pay $1,090';
+            assert note_payout_per_1000(m, m.initial_level * 1.10) = 1163.20, 'PLUS +10% should hit the $1,163.20 cap';
+            assert note_payout_per_1000(m, m.initial_level * 0.80) = 800.00,  'PLUS -20% should pay $800';
+        end if;
+    end;
+
+    -- Dual directional and digital notes, from the filings' own examples.
+    -- JPM 46660TKP4: 1x upside capped at 7.80%; a fall of up to 15% paid as a gain.
+    -- RBC 78017UQG8: 46.70% fixed return at or above the start; 75% barrier.
+    -- TD 89115N5L4: $1,093.10 at or above 90% of the start; 1.1111x losses past it.
+    declare
+        a notes;
+        b notes;
+        c notes;
+    begin
+        select * into a from notes where cusip = '46660TKP4';
+        select * into b from notes where cusip = '78017UQG8';
+        select * into c from notes where cusip = '89115N5L4';
+        if a.note_id is not null then
+            assert note_payout_per_1000(a, a.initial_level * 1.20) = 1078.00, 'dual +20% should hit the $1,078 cap';
+            assert note_payout_per_1000(a, a.initial_level * 0.95) = 1050.00, 'dual -5% should pay $1,050';
+            assert note_payout_per_1000(a, a.initial_level * 0.85) = 1150.00, 'dual -15% should pay $1,150';
+            assert note_payout_per_1000(a, a.initial_level * 0.80) = 950.00,  'dual -20% should pay $950';
+        end if;
+        if b.note_id is not null then
+            assert note_payout_per_1000(b, b.initial_level * 1.05) = 1467.00, 'RBC +5% should pay $1,467';
+            assert note_payout_per_1000(b, b.initial_level * 0.75) = 1250.00, 'RBC -25% should pay $1,250';
+            assert note_payout_per_1000(b, b.initial_level * 0.7499) = 749.90, 'RBC -25.01% should pay $749.90';
+        end if;
+        if c.note_id is not null then
+            assert note_payout_per_1000(c, c.initial_level * 0.90) = 1093.10, 'TD -10% should pay $1,093.10';
+            assert note_payout_per_1000(c, c.initial_level * 0.50) = 555.56,  'TD -50% should pay $555.56';
+        end if;
+    end;
+
 end $$;

@@ -123,6 +123,68 @@ class MonteCarlo(unittest.TestCase):
         self.assertGreater(low, high)
 
 
+def dual(**terms):
+    return note(note_type="dual_directional", **terms)
+
+
+def digital(**terms):
+    terms.setdefault("participation", None)
+    return note(note_type="digital", **terms)
+
+
+# The new types, with the terms of real notes (start = 100).
+DUAL_CAPPED = dict(participation=1.0, cap_pct=0.078, buffer_pct=0.15)                 # JPM 46660TKP4
+DUAL_DIGITAL_BUFFER = dict(participation=None, digital_return=0.195, buffer_pct=0.15,
+                           downside_rate=1.17647)                                     # JPM 46661MR55
+DUAL_DIGITAL_BARRIER = dict(participation=None, digital_return=0.467, barrier_pct=0.75)  # RBC 78017UQG8
+DIGITAL_TD = dict(digital_return=0.0931, digital_level_pct=0.90, buffer_pct=0.10,
+                  downside_rate=1 / 0.9)                                               # TD 89115N5L4
+
+
+@unittest.skipUnless(P.available(), "numpy isn't installed")
+class NewTypePayouts(unittest.TestCase):
+    """Payouts from the filings' own examples."""
+
+    def pays(self, n, move):
+        return round(float(P.payout_per_1000(n, 100 * (1 + move))), 2)
+
+    def test_dual_directional_capped(self):
+        n = dual(**DUAL_CAPPED)
+        for move, want in ((0.03, 1030), (0.20, 1078), (0, 1000), (-0.05, 1050), (-0.15, 1150), (-0.20, 950)):
+            self.assertEqual(self.pays(n, move), want, move)
+
+    def test_dual_directional_digital_with_buffer(self):
+        n = dual(**DUAL_DIGITAL_BUFFER)
+        for move, want in ((0.01, 1195), (0.50, 1195), (-0.10, 1100), (-0.15, 1150), (-0.20, 941.18)):
+            self.assertEqual(self.pays(n, move), want, move)
+
+    def test_dual_directional_digital_with_barrier(self):
+        n = dual(**DUAL_DIGITAL_BARRIER)
+        for move, want in ((0.05, 1467), (-0.25, 1250), (-0.2501, 749.9), (-0.60, 400)):
+            self.assertEqual(self.pays(n, move), want, move)
+
+    def test_digital(self):
+        n = digital(**DIGITAL_TD)
+        for move, want in ((0.40, 1093.1), (0, 1093.1), (-0.10, 1093.1), (-0.1001, 999.89), (-0.50, 555.56)):
+            self.assertEqual(self.pays(n, move), want, move)
+        # Paid only at or above the start when no level is given; principal back down to the buffer.
+        n = digital(digital_return=0.1175, buffer_pct=0.15)
+        self.assertEqual(self.pays(n, 0), 1117.5)
+        self.assertEqual(self.pays(n, -0.01), 1000)
+        self.assertEqual(self.pays(n, -0.25), 900)
+
+    def test_no_protection(self):
+        # Morgan Stanley PLUS 61781EPH3: 3x the gain up to $1,163.20; the full loss below the start.
+        n = note(buffer_pct=0.0, participation=3.0, cap_pct=0.1632)
+        for move, want in ((0.03, 1090), (0.10, 1163.2), (0, 1000), (-0.0001, 999.9), (-0.20, 800)):
+            self.assertEqual(self.pays(n, move), want, move)
+
+    def test_kinks_cover_every_jump(self):
+        self.assertEqual(P.kinks(digital(**DIGITAL_TD)), [0.9, 1.0])
+        self.assertEqual(P.kinks(dual(**DUAL_CAPPED)), [0.85, 1.0, 1.078])
+        self.assertEqual(P.kinks(dual(**DUAL_DIGITAL_BARRIER)), [0.75, 1.0])
+
+
 @unittest.skipUnless(P.available(), "numpy isn't installed")
 class BondPlusOptions(unittest.TestCase):
     """The note split into a bond and options (shown on each note's page)."""
@@ -137,7 +199,12 @@ class BondPlusOptions(unittest.TestCase):
                   note(buffer_pct=0.10, downside_rate=1 / 0.9),           # payout hits zero at the bottom
                   note(note_type="protected", cap_pct=0.30, participation=0.8),
                   note(note_type="protected"),
-                  note(note_type="trigger_growth", barrier_pct=0.7, cap_pct=0.25)]:
+                  note(note_type="trigger_growth", barrier_pct=0.7, cap_pct=0.25),
+                  dual(**DUAL_CAPPED), dual(**DUAL_DIGITAL_BUFFER), dual(**DUAL_DIGITAL_BARRIER),
+                  dual(participation=1.0, buffer_pct=0.2, downside_rate=1.25),     # payout reaches zero
+                  digital(**DIGITAL_TD), digital(digital_return=0.1175, buffer_pct=0.15),
+                  digital(digital_return=0.2, barrier_pct=0.7),
+                  note(buffer_pct=0.0, participation=3.0, cap_pct=0.1632)]:
             sched = schedule_at_maturity(n)
             for mkt in (market(vol=0.18, div=0.012), market(spot=80, vol=0.35), market(spot=125, vol=0.25)):
                 got, static, _ = self.total(n, sched, mkt)
@@ -247,6 +314,15 @@ class IssuerCalibration(unittest.TestCase):
         n, sched = self.income()
         target, _ = P.value(n, sched, market(vol=0.54), 0.006)
         self.assertAlmostEqual(P.solve_vol(n, sched, market(vol=0.39), 0.006, target), 0.54, places=3)
+
+    def test_insured_cds_are_not_anchors(self):
+        # A market-linked CD's value says nothing about its bank's credit: FDIC insurance covers it.
+        from desk import valuation as V
+        cd = note(note_type="protected", cap_pct=0.48)
+        self.assertTrue(V.is_anchor(cd, schedule_at_maturity(cd)))
+        cd["fdic_insured"] = True
+        self.assertFalse(V.is_anchor(cd, schedule_at_maturity(cd)))
+        self.assertEqual(V.INSURED_SPREAD, 0.0)
 
     def test_unreachable_value_says_so(self):
         n = note(note_type="protected", cap_pct=0.30)        # its value hardly moves with volatility

@@ -4,7 +4,7 @@ A working example of a nightly monitoring system for a book of structured
 notes: a Python app on one PostgreSQL database, with a report and a website
 that show which notes need attention.
 
-It tracks **75 real notes** whose terms come from SEC-filed pricing
+It tracks **88 real notes** whose terms come from SEC-filed pricing
 supplements (424B2), valued every night against real closing prices, with a
 **model value** for each note calibrated to its issuer's own estimate.
 
@@ -26,7 +26,7 @@ The easiest way to run it: nothing to install but Docker.
 3. Open **http://localhost:8000**.
 
 The first start takes a few minutes: it downloads PostgreSQL and Python,
-builds the database, loads the 75 notes, and runs and prices every night from
+builds the database, loads the 88 notes, and runs and prices every night from
 the price files in `feeds/`. Later starts take seconds.
 
 | To | Run |
@@ -187,11 +187,43 @@ SEC filings; prices are from public sources and may contain errors.*
 | | Notes | Underliers |
 |---|---|---|
 | Buffered growth | 50 | S&P 500, Nasdaq-100, Russell 2000 |
-| Income (contingent coupon, autocallable) | 15 | AAPL, AMZN, COIN, DELL, GNRC, HPE, LRCX, MSFT, MU, NVDA, PLTR, SPOT |
-| Principal protected | 10 | S&P 500 |
+| Leveraged, no protection (a 0% buffer: the full loss below the start) | 2 | S&P 500 |
+| Income (contingent coupon, autocallable) | 16 | Nasdaq-100, AAPL, AMZN, COIN, DELL, GNRC, HPE, LRCX, MSFT, MU, NVDA, PLTR, SPOT |
+| Principal protected | 11 | S&P 500, Nasdaq-100 |
+| Market-linked CD (principal-protected, FDIC-insured) | 1 | S&P 500 |
+| Trigger growth (protected down to a barrier) | 3 | S&P 500, Russell 2000 |
+| Dual directional (a fall paid as a gain) | 3 | S&P 500 |
+| Digital (a fixed return) | 2 | S&P 500 |
 
 Issuers: JPMorgan, BofA, Barclays, UBS, Bank of Nova Scotia, Royal Bank of
-Canada, Goldman Sachs and Morgan Stanley. Every note is linked to a single
+Canada, Toronto-Dominion, Goldman Sachs and Morgan Stanley (the CD is a deposit at
+Morgan Stanley Bank, N.A.).
+
+**How the two newest types pay at maturity:**
+
+- **Dual directional:** at or above the start, the gain (times the
+  participation, up to the cap) or, on some notes, a fixed digital return.
+  Below the start but no lower than the buffer or barrier, the fall is paid as
+  a gain: down 8% pays +8%. Below that, losses past the buffer or, with a
+  barrier, the whole fall from the start.
+- **Digital:** a fixed return at or above the digital level (the start, unless
+  the filing sets it lower: Toronto-Dominion's pay at 90% or 87.5% of the
+  start), however much the underlier rises. Below it, principal back down to
+  the buffer or barrier, then losses as above.
+
+Two kinds share another type's payout and need no rule of their own:
+
+- **Leveraged, no protection** (Morgan Stanley's and BofA's PLUS): a buffered
+  note with `buffer_pct` 0, so the full fall is lost below the start. The note
+  page says "no protection" and draws no buffer line.
+- **Market-linked CDs:** principal-protected notes marked `fdic_insured`. A CD
+  is a bank deposit insured by the FDIC up to its limits, not a bank's IOU, so
+  it's discounted at the Treasury rate with no bank spread, and it's left out
+  when each bank's spread is set (its price says nothing about the bank's
+  credit). CDs aren't SEC-registered: their terms come from the bank's
+  disclosure supplement. This one priced in June 2024, before the price
+  history begins, so it's valued at the market's volatility (flagged on the
+  Pricing page) and its chart starts with the history. Every note is linked to a single
 index or stock; "worst-of" notes on several underliers aren't supported yet.
 
 - **Terms** are in `real_notes/notes.csv`, one row per note, with a link to its
@@ -420,14 +452,14 @@ Percentages are decimals: `0.2019` means 20.19%.
 |---|---|
 | `cusip` | The note's 9-character ID from its SEC filing |
 | `issuer` | The bank that issued it and owes the money |
-| `note_type` | `income` (contingent coupon), `buffered`, `trigger_growth` or `protected` |
+| `note_type` | `income` (contingent coupon), `buffered`, `trigger_growth`, `protected`, `dual_directional` or `digital` |
 | `underlier` | What the note is linked to: SPX, NDX, RTY or a stock such as AAPL |
 | `trade_date` | The day the note was priced and its starting level was set |
 | `maturity_date` | The day it pays back (a few days after the final valuation date) |
 | `initial_level` | The starting level from the filing; every percentage below is measured from it |
 | `close` | The underlier's close that night, from `feeds/closes_<date>.csv` |
 | `since_start` | close ÷ initial_level − 1: the plain move since the trade date |
-| `cushion` | How much further the underlier can fall before principal is lost at maturity, measured to the barrier (income) or the buffer (buffered). Positive is safe, negative is underwater. Blank for protected notes, which can't lose principal |
+| `cushion` | How much further the underlier can fall before principal is lost at maturity, measured to the barrier or the buffer. Positive is safe, negative is underwater. Blank for protected notes, which can't lose principal |
 | `coupon_cushion` | Income notes only: how far above the coupon barrier. Negative on a coupon date means no coupon |
 | `vs_call_trigger` | Callable notes only: distance to the autocall level. Zero or positive means it would be called on a call date. Blank if the note can't be called |
 | `payout_per_1000` | What each $1,000 would pay if that night were the final valuation date: principal plus any upside, not counting coupons |
@@ -543,14 +575,18 @@ back. With Docker, put `docker compose exec app` in front of each.
 |---|---|
 | `cusip`, `issuer`, `source_url` | Identity and the filing the terms came from |
 | `underlier`, `underlier_name` | Ticker (`SPX`, `AAPL`) and full name |
-| `note_type` | `income`, `buffered`, `trigger_growth` or `protected` |
-| `trade_date`, `maturity_date` | Pricing date and the date money is repaid |
+| `note_type` | `income`, `buffered`, `trigger_growth`, `protected`, `dual_directional` or `digital` |
+| `trade_date`, `maturity_date` | Pricing date (or the strike date, when the filing sets the starting level a day earlier) and the date money is repaid |
 | `initial_level` | Starting level, from the filing (required). For an index note this is usually the index's close on `trade_date` |
 | `coupon_rate`, `coupon_barrier_pct`, `memory_coupon` | Income notes: annual coupon, the level it's paid above, and whether missed coupons are paid later |
-| `barrier_pct` | Income and trigger-growth notes: the level below which principal is lost from the start |
+| `barrier_pct` | Income and trigger-growth notes, and dual directional or digital notes with a barrier: the level below which principal is lost from the start |
 | `autocall_pct`, `call_premium` | Automatic call level, and for growth notes the fixed return paid if called |
-| `buffer_pct`, `downside_rate` | Buffered notes: loss absorbed by the bank, and any multiplier on losses past it |
+| `buffer_pct`, `downside_rate` | Buffered notes, and dual directional or digital notes with a buffer: loss absorbed by the bank, and any multiplier on losses past it |
 | `participation`, `cap_pct` | Upside multiple and maximum total gain |
+| `digital_return`, `digital_level_pct` | Digital notes (and dual directional notes with a fixed upside): the fixed return, and the level it's paid at or above (blank = the start) |
+| `fdic_insured` | `true` for a market-linked CD (protected notes only); blank or `false` otherwise |
+
+The last three columns are optional: a notes file without them still loads.
 
 `observation_dates.csv` has one row per check: `cusip`, `obs_date`, `kind`
 (`coupon`, `call` or `maturity`). A date that is both a coupon and a call
@@ -725,8 +761,10 @@ standard option-pricing assumptions (the underlier moves randomly with a
 constant volatility, drifting at the Treasury rate less dividends), discounted
 at the bank's borrowing rate: the Treasury rate plus a spread.
 
-- Notes paid only at maturity (buffered, protected) are valued exactly.
-- Notes with coupons or calls (income notes, callable buffered notes) are valued
+- Notes paid only at maturity (buffered, protected, dual directional, digital,
+  and trigger growth without a call) are valued exactly.
+- Notes with coupons or calls (income notes, callable buffered and trigger
+  growth notes) are valued
   by Monte Carlo: 20,000 simulated paths, checked on each coupon and call date.
 - It's **calibrated** to the **estimated value** each issuer published in its
   filing (`real_notes/estimated_values.csv`, with each filing's own words): one
@@ -785,6 +823,8 @@ since the bank owes every piece. Levels are a share of the start:
 | Buffered | A bond paying $1,000; calls at 100% (× participation) | Calls at the cap; puts at the buffer (× the downside rate) |
 | Principal-protected | A bond paying $1,000; calls at 100% | Calls at the cap, if there is one |
 | Trigger growth | A bond paying $1,000; calls at 100% | Calls at the cap; a put at the barrier; a digital put at the barrier paying $1,000 × (1 − barrier) |
+| Dual directional | A bond paying $1,000; calls at 100% (or a digital call paying the fixed return); a put at 100% (the fall paid as a gain) | Calls at the cap; puts at the buffer or barrier (ending that gain, plus the losses past it); a digital put there (the gain falling away, and with a barrier the protection too) |
+| Digital | A bond paying $1,000; a digital call at the digital level paying the fixed return | Puts at the buffer (× the downside rate), or a put and a digital put at the barrier |
 | Income | A bond paying $1,000; one digital call per coupon date, paying the coupon if at or above the coupon barrier | A put and a digital put at the barrier, as above |
 
 The sold options pay for the bought ones. For notes paid only at maturity the
@@ -862,7 +902,8 @@ it (`calibrate` in `desk/valuation.py`):
    protected note keeps its own spread for its own valuation; the median is
    for the bank's other notes. Only notes already traded count, so when a bank
    issues another protected note its spread can shift, and its other notes are
-   recalibrated at the new one. A bank with no protected notes takes the median
+   recalibrated at the new one. Market-linked CDs don't count: they're insured
+   deposits, discounted at the Treasury rate. A bank with no protected notes takes the median
    across all of them (in this book only Morgan Stanley and Goldman issue
    them). A spread outside −50 to +250 bp is marked **check** on the Pricing
    page. (A little below Treasuries is normal: banks fund and hedge off swap
@@ -872,7 +913,9 @@ it (`calibrate` in `desk/valuation.py`):
    (`solve_vol`): what the bank effectively used. Its **gap** to the market's
    volatility that day is kept, and every night after, the note's volatility
    is the market's volatility plus that gap. Anchor notes keep their own spread
-   and use the market's volatility as it is.
+   and use the market's volatility as it is. A note traded before the price
+   history begins has nothing to match on its trade date, so it uses the
+   market's volatility as it is, and is flagged.
 
 Why not solve one spread per note? Income notes are far more sensitive to
 volatility than to the spread, so with a volatility that's off, a per-note

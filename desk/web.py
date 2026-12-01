@@ -43,7 +43,8 @@ FLAG_LABELS = {
 FLAG_TONE = {"likely_call": "good", "call_unlikely": "neutral", "coupon_on_track": "good", "coupon_missed_if_today": "bad", "coupon_at_risk": "warn",
              "maturing": "neutral", "maturing_with_loss": "bad", "below_protection": "bad"}
 TYPE_LABELS = {"income": "Income", "buffered": "Buffered", "trigger_growth": "Trigger growth",
-               "protected": "Principal-protected"}
+               "protected": "Principal-protected", "dual_directional": "Dual directional",
+               "digital": "Digital"}
 
 
 # --- formatting --------------------------------------------------------------
@@ -70,6 +71,11 @@ def pct(v, signed=False, places=1):
     if v is None:
         return "—"
     return f"{float(v) * 100:{'+' if signed else ''}.{places}f}%"
+
+
+def pct_short(v):
+    """A percentage with no trailing zeros: 0.9 -> 90%, 0.875 -> 87.5%, 0.0931 -> 9.31%."""
+    return f"{float(v) * 100:.2f}".rstrip("0").rstrip(".") + "%"
 
 
 def money(v, cents=False):
@@ -552,6 +558,15 @@ Click a column to sort. Click a CUSIP for the full picture.</p>
 
 # --- one note ----------------------------------------------------------------
 
+def type_label(n):
+    """The note's type, naming the two kinds that share another type's payout."""
+    if n.get("fdic_insured"):
+        return "Principal-protected (market-linked CD)"
+    if n["note_type"] == "buffered" and n.get("buffer_pct") is not None and not n["buffer_pct"]:
+        return "Leveraged, no protection"
+    return TYPE_LABELS.get(n["note_type"], n["note_type"])
+
+
 def plain_terms(n):
     """The note's payout in plain English."""
     u = esc(n["index_code"])
@@ -559,30 +574,54 @@ def plain_terms(n):
     if n["note_type"] == "income":
         cb = n["coupon_barrier_pct"] or n["barrier_pct"]
         p.append(f"<b>Coupons:</b> {pct(n['coupon_rate'], places=2)} a year, paid on each coupon date that {u} "
-                 f"closes at or above {pct(cb, places=0)} of its start "
+                 f"closes at or above {pct_short(cb)} of its start "
                  f"({num(n['initial_level'] * cb)})."
                  + (" Missed coupons are paid later if it gets back above (memory coupon)." if n["memory_coupon"] else ""))
+    elif n["note_type"] == "digital":
+        dl = n["digital_level_pct"] or 1
+        where = ("at or above its start" if dl == 1
+                 else f"at or above {pct_short(dl)} of its start ({num(n['initial_level'] * dl)})")
+        p.append(f"<b>Upside:</b> a fixed {pct(n['digital_return'], places=2)} return "
+                 f"({money(1000 * (1 + n['digital_return']), True)} per $1,000) if {u} ends {where}, "
+                 f"however much it rises.")
+    elif n["note_type"] == "dual_directional" and n["digital_return"] is not None:
+        p.append(f"<b>Upside:</b> a fixed {pct(n['digital_return'], places=2)} return "
+                 f"({money(1000 * (1 + n['digital_return']), True)} per $1,000) if {u} ends at or above its start, "
+                 f"however much it rises.")
     else:
         cap = f", capped at a {pct(n['cap_pct'], places=2)} total gain" if n["cap_pct"] is not None else ", with no cap"
         part = float(n["participation"])
         p.append(f"<b>Upside:</b> {'the same as' if part == 1 else f'{part:g}× '} the gain in {u}{cap}.")
+    if n["note_type"] == "dual_directional":
+        p.append(f"<b>A fall paid as a gain:</b> if {u} ends below its start but no lower than "
+                 f"{pct_short(n['protection_pct'])} of it ({num(n['initial_level'] * n['protection_pct'])}), "
+                 f"you gain what it fell: down 8% pays +8%, up to {pct_short(1 - n['protection_pct'])}.")
     if n["autocall_pct"] is not None:
         prem = f", paying a {pct(n['call_premium'], places=2)} return" if n["call_premium"] else ""
-        p.append(f"<b>Early call:</b> repaid early{prem} if {u} closes at or above {pct(n['autocall_pct'], places=0)} "
+        p.append(f"<b>Early call:</b> repaid early{prem} if {u} closes at or above {pct_short(n['autocall_pct'])} "
                  f"of its start ({num(n['initial_level'] * n['autocall_pct'])}) on a call date.")
-    if n["note_type"] in ("income", "trigger_growth"):
-        p.append(f"<b>At maturity:</b> all your money back if {u} is at or above {pct(n['barrier_pct'], places=0)} "
+    if n["note_type"] in ("income", "trigger_growth") or (
+            n["note_type"] in ("dual_directional", "digital") and n["barrier_pct"] is not None):
+        p.append(f"<b>At maturity:</b> all your money back if {u} is at or above {pct_short(n['barrier_pct'])} "
                  f"of its start ({num(n['initial_level'] * n['barrier_pct'])}). Below that, the protection is gone "
                  f"and you lose the full fall from the start (a barrier).")
-    elif n["note_type"] == "buffered":
+    elif n["buffer_pct"] is not None and not n["buffer_pct"]:
+        p.append(f"<b>Downside:</b> no protection. Below the start you lose the full fall, one for one "
+                 f"(down 20% pays $800).")
+    elif n["buffer_pct"] is not None:
         rate = float(n["downside_rate"] or 1)
         more = f", each 1% costing {rate:.4g}%" if rate != 1 else ", one for one"
-        p.append(f"<b>Downside:</b> the first {pct(n['buffer_pct'], places=0)} of a fall costs nothing (a buffer). "
+        p.append(f"<b>Downside:</b> the first {pct_short(n['buffer_pct'])} of a fall costs nothing (a buffer). "
                  f"Beyond {num(n['initial_level'] * (1 - n['buffer_pct']))} you lose the further fall{more}.")
     elif n["note_type"] == "protected":
-        p.append("<b>Downside:</b> none at maturity. You get at least $1,000 per $1,000 back, whatever happens "
-                 "(as long as the issuer can pay).")
-    p.append(f"All of this depends on <b>{esc(n['issuer'])}</b> being able to pay.")
+        p.append("<b>Downside:</b> none at maturity. You get at least $1,000 per $1,000 back, whatever happens"
+                 + ("." if n.get("fdic_insured") else " (as long as the issuer can pay)."))
+    if n.get("fdic_insured"):
+        p.append(f"<b>A market-linked CD:</b> a deposit at <b>{esc(n['issuer'])}</b>, insured by the FDIC up to "
+                 f"its limits ($250,000 per depositor, per bank, counting all their deposits there). Any amount "
+                 f"above the limit, and the market-linked gain, depend on the bank being able to pay.")
+    else:
+        p.append(f"All of this depends on <b>{esc(n['issuer'])}</b> being able to pay.")
     return "".join(f"<p>{x}</p>" for x in p)
 
 
@@ -626,16 +665,21 @@ def payoff_marks(n):
     """The payout chart's labelled levels: [(move in %, label, css class)]."""
     marks = []
     part = float(n["participation"]) if n.get("participation") is not None else 0.0
-    if n["note_type"] != "income":
+    if n.get("digital_return") is not None:
+        dr = float(n["digital_return"])
+        dl = float(n.get("digital_level_pct") or 1)
+        marks.append(((dl - 1) * 100 if dl != 1 else 0.0001,
+                      f"Fixed {pct(dr, True, 2)}, ${1000 * (1 + dr):,.2f}", "cap"))
+    elif n["note_type"] != "income":
         if n.get("cap_pct") is not None and part:
             cap = float(n["cap_pct"])
             marks.append((cap / part * 100, f"Cap: {pct(cap, True, 2)} max, ${1000 * (1 + cap):,.2f}", "cap"))
         else:
             marks.append((None, "No cap", "cap"))
-    if n["note_type"] == "buffered":
-        marks.append((-float(n["buffer_pct"]) * 100, f"Buffer {pct(-float(n['buffer_pct']), True, 0)}", "prot"))
+    if n.get("buffer_pct") is not None and float(n["buffer_pct"]) > 0:
+        marks.append((-float(n["buffer_pct"]) * 100, f"Buffer -{pct_short(n['buffer_pct'])}", "prot"))
     elif n.get("barrier_pct") is not None:
-        marks.append(((float(n["barrier_pct"]) - 1) * 100, f"Barrier {pct(float(n['barrier_pct']) - 1, True, 0)}", "prot"))
+        marks.append(((float(n["barrier_pct"]) - 1) * 100, f"Barrier -{pct_short(1 - float(n['barrier_pct']))}", "prot"))
     return marks
 
 
@@ -789,28 +833,42 @@ def replication_panel(n, rep, val):
         return ""
     pieces, static, vol = rep
     u, start = esc(n["index_code"]), float(n["initial_level"])
-    prot = "buffer" if n["note_type"] == "buffered" else "barrier"
+    prot = "buffer" if n["buffer_pct"] is not None else "barrier"
+    dual = n["note_type"] == "dual_directional"
 
     def strike(k):
-        return f"{num(start * k)} <span class=\"note\">({pct(k, places=0)} of start)</span>"
+        places = 0 if abs(k * 100 - round(k * 100)) < 1e-6 else 1
+        return f"{num(start * k)} <span class=\"note\">({pct(k, places=places)} of start)</span>"
 
-    rows, coupons = [], [p for p in pieces if p["kind"] == "digital call"]
+    income = n["note_type"] == "income"
+    rows, coupons = [], [p for p in pieces if p["kind"] == "digital call" and income]
     for p in pieces:
         k, side, amt = p["strike"], p["side"], p["amount"]
         if p["kind"] == "bond":
-            what = f"<b>Bond</b> from {esc(n['issuer'])}: pays $1,000 on {p['date']}"
+            what = (f"<b>Insured deposit</b> at {esc(n['issuer'])}: pays $1,000 on {p['date']}"
+                    if n.get("fdic_insured") else f"<b>Bond</b> from {esc(n['issuer'])}: pays $1,000 on {p['date']}")
             rows.append((what, "—", money(amt), p["value"]))
         elif p["kind"] == "call":
             what = ("<b>Buy a call</b>: the gain above the start" if side > 0
                     else "<b>Sell a call</b>: gives up gains past the cap")
             rows.append((what, strike(k), f"on {money(amt)} of {u}", p["value"]))
         elif p["kind"] == "put":
-            what = (f"<b>Sell a put</b>: the losses below the {prot}" if side < 0
-                    else "<b>Buy a put</b>: losses stop at $0")
+            if side < 0:
+                what = (f"<b>Sell puts</b>: end the gain on a fall at the {prot}, and the losses below it" if dual
+                        else "<b>Sell a put</b>: every loss below the start" if k == 1
+                        else f"<b>Sell a put</b>: the losses below the {prot}")
+            else:
+                what = ("<b>Buy a put</b> at the start: pays the fall as a gain" if dual and k == 1
+                        else "<b>Buy a put</b>: losses stop at $0")
             rows.append((what, strike(k), f"on {money(amt)} of {u}", p["value"]))
         elif p["kind"] == "digital put":
-            what = f"<b>Sell a digital put</b>: the protection disappears below the {prot}"
+            what = (f"<b>Sell a digital put</b>: the gain on a fall disappears below the {prot}"
+                    + (" (and the protection with it)" if prot == "barrier" else "") if dual
+                    else f"<b>Sell a digital put</b>: the protection disappears below the {prot}")
             rows.append((what, strike(k), f"pays {money(amt, True)} if below", p["value"]))
+        elif p["kind"] == "digital call" and not income:
+            what = f"<b>Buy a digital call</b>: the fixed return, if {u} ends at or above the strike"
+            rows.append((what, strike(k), f"pays {money(amt, True)} if above", p["value"]))
     if coupons:
         c = coupons[0]
         rows.append((f"<b>Buy {len(coupons)} digital calls</b>: one per coupon date left, each paying the coupon "
@@ -839,8 +897,10 @@ def replication_panel(n, rep, val):
                    if feats else "With no call or memory, they're the whole note."))
     return (f'<div class="panel"><h2>What it\'s made of: a bond plus options</h2>'
             f'<p class="note">{lead} Each option is valued with Black–Scholes at the note\'s volatility '
-            f'({pct(vol, places=1)}) and discounted at {esc(n["issuer"])}\'s rate, since the bank owes every piece. '
-            f'<b>Buy</b> = the investor owns it; <b>sell</b> = the investor has sold it to the bank, which is how the '
+            f'({pct(vol, places=1)}) and '
+            + ('discounted at the Treasury rate, since the deposit is FDIC-insured. ' if n.get("fdic_insured")
+               else f'discounted at {esc(n["issuer"])}\'s rate, since the bank owes every piece. ')
+            + f'<b>Buy</b> = the investor owns it; <b>sell</b> = the investor has sold it to the bank, which is how the '
             f'note pays for its gains or coupons. Values per $1,000 of the note.</p>'
             f'<div class="scroll"><table class="wrap"><thead><tr><th>Piece</th><th class="n">Strike</th><th class="n">Size</th>'
             f'<th class="n">Value</th></tr></thead><tbody>{body}{foot}</tbody></table></div></div>')
@@ -868,14 +928,19 @@ def note_page(conn, cusip, query):
     prices = db.rows(conn, """select price_date, close from market_data
                               where index_code = %s and price_date > %s order by price_date""",
                      (n["index_code"], n["trade_date"]))
-    points = [(n["trade_date"], n["initial_level"])] + list(prices)
+    # The start joins the line only when prices begin soon after it; a note traded
+    # before the price history (an older CD, say) starts at the first close instead.
+    near = prices and (prices[0][0] - n["trade_date"]).days <= 10
+    points = ([(n["trade_date"], n["initial_level"])] if near or not prices else []) + list(prices)
     init = n["initial_level"]
     levels = [("Start", init, "start")]
-    if n["protection_pct"] is not None:
-        levels.append(("Barrier" if n["note_type"] != "buffered" else "Buffer", init * n["protection_pct"], "prot"))
+    if n["protection_pct"] is not None and n["protection_pct"] < 1:
+        levels.append(("Buffer" if n["buffer_pct"] is not None else "Barrier", init * n["protection_pct"], "prot"))
+    if n["note_type"] == "digital" and (n["digital_level_pct"] or 1) != n["protection_pct"]:
+        levels.append(("Digital", init * (n["digital_level_pct"] or 1), "cap"))
     if n["autocall_pct"] is not None:
         levels.append(("Call", init * n["autocall_pct"], "call"))
-    if n["note_type"] != "income" and n["cap_pct"] is not None and n["participation"]:
+    if n["note_type"] != "income" and n["cap_pct"] is not None and n["participation"] and n["digital_return"] is None:
         # Where the gain stops: the underlier's level at which the cap is reached.
         levels.append(("Cap", init * (1 + n["cap_pct"] / n["participation"]), "cap"))
     cb = n["coupon_barrier_pct"]
@@ -942,22 +1007,26 @@ def note_page(conn, cusip, query):
                  for hh, adv, x in hold]
 
     terms = [("Issuer", esc(n["issuer"])), ("Linked to", f'{esc(n["index_code"])} · {esc(n["underlier_name"])}'),
-             ("Type", esc(TYPE_LABELS.get(n["note_type"], n["note_type"]))),
+             ("Type", esc(type_label(n))),
              ("Trade date", n["trade_date"]), ("Maturity date", n["maturity_date"]),
              ("Start level", num(init))]
     for key, label, fmt in (("coupon_rate", "Coupon (a year)", lambda v: pct(v, places=2)),
-                            ("coupon_barrier_pct", "Coupon barrier", lambda v: pct(v, places=0)),
-                            ("barrier_pct", "Barrier", lambda v: pct(v, places=0)),
-                            ("buffer_pct", "Buffer", lambda v: pct(v, places=0)),
+                            ("coupon_barrier_pct", "Coupon barrier", pct_short),
+                            ("barrier_pct", "Barrier", pct_short),
+                            ("buffer_pct", "Buffer", pct_short),
                             ("downside_rate", "Downside rate", lambda v: f"{float(v):.5g}×"),
                             ("participation", "Participation", lambda v: f"{float(v):g}×"),
                             ("cap_pct", "Cap", lambda v: pct(v, places=2)),
-                            ("autocall_pct", "Call trigger", lambda v: pct(v, places=0)),
+                            ("digital_return", "Digital return", lambda v: pct(v, places=2)),
+                            ("digital_level_pct", "Digital level", pct_short),
+                            ("autocall_pct", "Call trigger", pct_short),
                             ("call_premium", "Call premium", lambda v: pct(v, places=2))):
         if n[key] is not None:
             terms.append((label, fmt(n[key])))
     if n["note_type"] == "income":
         terms.append(("Memory coupon", "yes" if n["memory_coupon"] else "no"))
+    if n.get("fdic_insured"):
+        terms.append(("FDIC insured", "yes (a market-linked CD)"))
     terms.append(("Status", esc(n["status"]) + (f" ({n['closed_date']})" if n["closed_date"] else "")))
     if n["source_url"]:
         terms.append(("Filing", f'<a href="{esc(n["source_url"])}" target="_blank" rel="noopener">SEC filing ↗</a>'))
@@ -991,7 +1060,7 @@ def note_page(conn, cusip, query):
 <div class="scroll" style="max-height:340px;overflow-y:auto"><table><thead><tr><th>Date</th><th>Check</th><th></th></tr></thead><tbody>{"".join(obs_rows)}</tbody></table></div></div>
 </div>
 <div class="grow">
-<div class="panel"><h2>{esc(n["index_code"])} since the trade date</h2>{svg_price_chart(points, levels)}</div>
+<div class="panel"><h2>{esc(n["index_code"])} since {"the trade date" if not points or points[0][0] == n["trade_date"] else points[0][0].strftime("%b %-d, %Y") + " (the start of the price history)"}</h2>{svg_price_chart(points, levels)}</div>
 {model_value_panel(n, val, vhist, cal, d)}
 <div class="panel"><h2>Payout calculator</h2>
 <p class="note">What $1,000 pays at maturity for a given move in {esc(n["index_code"])} from its start{" (principal only; coupons are paid on top)" if n["note_type"] == "income" else ""}. Drag to try a move.</p>
@@ -1064,7 +1133,9 @@ shows its own pieces, with strikes, sizes and what each is worth. The recipes, w
 <tr><td>Buffered (e.g. 15% buffer, +20% cap)</td><td>A bond paying $1,000; a call at 100%</td><td>A call at 120% (the cap); a put at 85% (losses past the buffer)</td></tr>
 <tr><td>Principal-protected</td><td>A bond paying $1,000; a call at 100%</td><td>A call at the cap, if there is one</td></tr>
 <tr><td>Trigger growth (e.g. 70% barrier)</td><td>A bond paying $1,000; a call at 100%</td><td>A call at the cap; a put at 70%; a digital put at 70% paying $300 (the protection disappearing)</td></tr>
-<tr><td>Income (e.g. 70% barrier)</td><td>A bond paying $1,000; a digital call for each coupon (pays the coupon if at or above the coupon barrier)</td><td>A put and a digital put at the barrier, as above</td></tr></tbody></table>
+<tr><td>Income (e.g. 70% barrier)</td><td>A bond paying $1,000; a digital call for each coupon (pays the coupon if at or above the coupon barrier)</td><td>A put and a digital put at the barrier, as above</td></tr>
+<tr><td>Dual directional (e.g. 15% buffer)</td><td>A bond paying $1,000; a call at 100% (or a digital call paying the fixed return); a put at 100% (the fall paid as a gain)</td><td>A call at the cap; two puts at 85% (ending that gain, and the losses past the buffer); a digital put at 85% paying $150 (the gain falling away)</td></tr>
+<tr><td>Digital (e.g. 10% buffer)</td><td>A bond paying $1,000; a digital call paying the fixed return</td><td>A put at 90% (losses past the buffer)</td></tr></tbody></table>
 <p>The sold options pay for the bought ones: that's how a note offers a buffer, a cap or a high coupon. For notes paid
 only at maturity the pieces add up exactly to the model value. An <b>early call</b> can end a note on any call date,
 cancelling every piece after it, so it can't be written as fixed options: the simulation values it, and each note's

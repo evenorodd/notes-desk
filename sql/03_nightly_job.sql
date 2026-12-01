@@ -42,6 +42,30 @@ returns numeric language sql immutable as $$
         -- Principal protected: never below $1,000; upside x participation up to the cap.
         when 'protected' then
             1 + least(n.participation * greatest(p_level / n.initial_level - 1, 0), coalesce(n.cap_pct, 1e9))
+        -- Dual directional: at or above the start, the gain (x participation, up to the
+        -- cap) or a fixed digital return; below the start but at or above the buffer or
+        -- barrier, the fall paid as a gain; below it, the buffered loss or, with a
+        -- barrier, the full loss from the start.
+        when 'dual_directional' then
+            case when p_level >= n.initial_level then
+                     1 + coalesce(n.digital_return,
+                                  least(n.participation * (p_level / n.initial_level - 1), coalesce(n.cap_pct, 1e9)))
+                 when p_level >= n.initial_level * n.protection_pct then
+                     1 + (1 - p_level / n.initial_level)
+                 when n.buffer_pct is not null then
+                     1 + (p_level / n.initial_level - 1 + n.buffer_pct) * coalesce(n.downside_rate, 1)
+                 else p_level / n.initial_level
+            end
+        -- Digital: a fixed return at or above the digital level (the start, unless the
+        -- filing sets it lower); principal back down to the buffer or barrier; below it,
+        -- the buffered loss or, with a barrier, the full loss from the start.
+        when 'digital' then
+            case when p_level >= n.initial_level * coalesce(n.digital_level_pct, 1) then 1 + n.digital_return
+                 when p_level >= n.initial_level * n.protection_pct then 1
+                 when n.buffer_pct is not null then
+                     1 + (p_level / n.initial_level - 1 + n.buffer_pct) * coalesce(n.downside_rate, 1)
+                 else p_level / n.initial_level
+            end
     end), 2)
 $$;
 

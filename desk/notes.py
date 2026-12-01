@@ -149,7 +149,7 @@ def add_notes(path, extra_dates_path=None, assume_yes=False):
             select n.cusip, n.index_code, x.name, i.name, n.note_type, n.trade_date, n.maturity_date,
                    n.initial_level, n.coupon_rate, n.coupon_barrier_pct, n.barrier_pct, n.buffer_pct,
                    n.downside_rate, n.participation, n.cap_pct, n.autocall_pct, n.call_premium,
-                   n.memory_coupon, n.source_url
+                   n.memory_coupon, n.source_url, n.digital_return, n.digital_level_pct, n.fdic_insured
             from notes n join issuers i using (issuer_id) join indices x using (index_code)
             where n.cusip = any(%s) order by n.cusip""", (cusips,))
         obs_rows = db.rows(conn, """

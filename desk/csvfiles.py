@@ -18,7 +18,10 @@ NOTE_COLUMNS = [
     "coupon_rate", "coupon_barrier_pct", "barrier_pct",
     "buffer_pct", "downside_rate", "participation", "cap_pct",
     "autocall_pct", "call_premium", "memory_coupon", "source_url",
+    "digital_return", "digital_level_pct", "fdic_insured",
 ]
+# Columns a notes file may leave out (files written before they existed).
+OPTIONAL_COLUMNS = {"digital_return", "digital_level_pct", "fdic_insured"}
 SCHEDULE_COLUMNS = ["obs_frequency", "first_obs_date", "first_call_date", "final_valuation_date"]
 OBS_COLUMNS = ["cusip", "obs_date", "kind"]
 
@@ -26,7 +29,7 @@ _DATE_FIELDS = {"trade_date", "maturity_date", "price_date", "obs_date",
                 "first_obs_date", "first_call_date", "final_valuation_date"}
 _NUMBER_FIELDS = {"initial_level", "coupon_rate", "coupon_barrier_pct", "barrier_pct",
                   "buffer_pct", "downside_rate", "participation", "cap_pct",
-                  "autocall_pct", "call_premium", "close"}
+                  "autocall_pct", "call_premium", "close", "digital_return", "digital_level_pct"}
 
 
 def _parse(field, text):
@@ -44,12 +47,12 @@ def _parse(field, text):
             return Decimal(text)
         except InvalidOperation:
             raise ValueError(f"{field} '{text}' isn't a plain number (no $ or commas)")
-    if field == "memory_coupon":
+    if field in ("memory_coupon", "fdic_insured"):
         if text.lower() in ("true", "yes", "y", "1"):
             return True
         if text.lower() in ("false", "no", "n", "0"):
             return False
-        raise ValueError(f"memory_coupon '{text}' should be true or false")
+        raise ValueError(f"{field} '{text}' should be true or false")
     return text
 
 
@@ -61,7 +64,7 @@ def read_table(path, columns, what):
     with open(path, newline="", encoding="utf-8-sig") as fh:
         reader = csv.DictReader(fh)
         header = [h.strip() for h in (reader.fieldnames or [])]
-        missing = [c for c in columns if c not in header]
+        missing = [c for c in columns if c not in header and c not in OPTIONAL_COLUMNS]
         if missing:
             raise DeskError(f"{path.name} is missing these columns: {', '.join(missing)}",
                             [f"the first line must be: {','.join(columns)}"])
@@ -72,7 +75,7 @@ def read_table(path, columns, what):
             row, label = {}, raw.get("cusip") or raw.get("index_code") or ""
             for c in columns:
                 try:
-                    row[c] = _parse(c, raw.get(c))
+                    row[c] = _parse(c, raw.get(c)) if c in header else None
                 except ValueError as e:
                     problems.append(f"line {line_no} {label}: {e}")
             row["_line"] = line_no

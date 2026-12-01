@@ -16,7 +16,8 @@ create table stage_notes (
     trade_date date, maturity_date date, initial_level numeric,
     coupon_rate numeric, coupon_barrier_pct numeric, barrier_pct numeric,
     buffer_pct numeric, downside_rate numeric, participation numeric, cap_pct numeric,
-    autocall_pct numeric, call_premium numeric, memory_coupon boolean, source_url text
+    autocall_pct numeric, call_premium numeric, memory_coupon boolean, source_url text,
+    digital_return numeric, digital_level_pct numeric, fdic_insured boolean
 );
 
 create table stage_obs (cusip text, obs_date date, kind text);
@@ -54,7 +55,8 @@ begin
          where cusip is null or length(cusip) <> 9
         union all
         select cusip || ': unknown note_type "' || coalesce(note_type, '') || '"' from stage_notes
-         where note_type is null or note_type not in ('income', 'buffered', 'trigger_growth', 'protected')
+         where note_type is null or note_type not in ('income', 'buffered', 'trigger_growth', 'protected',
+                                                    'dual_directional', 'digital')
         union all
         select cusip || ': missing underlier, issuer, trade_date or maturity_date' from stage_notes
          where underlier is null or issuer is null or trade_date is null or maturity_date is null
@@ -74,12 +76,26 @@ begin
         select cusip || ': protected notes need participation' from stage_notes
          where note_type = 'protected' and participation is null
         union all
+        select cusip || ': ' || note_type || ' notes need buffer_pct or barrier_pct (one, not both)'
+          from stage_notes
+         where note_type in ('dual_directional', 'digital') and (buffer_pct is null) = (barrier_pct is null)
+        union all
+        select cusip || ': dual_directional notes need participation or digital_return' from stage_notes
+         where note_type = 'dual_directional' and participation is null and digital_return is null
+        union all
+        select cusip || ': digital notes need digital_return' from stage_notes
+         where note_type = 'digital' and digital_return is null
+        union all
+        select cusip || ': only protected notes (market-linked CDs) can be fdic_insured' from stage_notes
+         where fdic_insured and note_type <> 'protected'
+        union all
         select cusip || ': a percentage is out of range (enter 10% as 0.10)' from stage_notes
          where coupon_rate not between 0 and 1 or coupon_barrier_pct not between 0.1 and 1.5
             or barrier_pct not between 0.1 and 1.5 or buffer_pct not between 0 and 1
             or autocall_pct not between 0.5 and 1.5 or cap_pct not between 0 and 10
             or participation not between 0 and 10 or call_premium not between 0 and 5
-            or downside_rate not between 1 and 5
+            or downside_rate not between 1 and 5 or digital_return not between 0 and 5
+            or digital_level_pct not between 0.1 and 1.5
         union all
         select cusip || ': initial_level must be positive' from stage_notes where initial_level <= 0
         union all
@@ -138,11 +154,11 @@ begin
     insert into notes (cusip, issuer_id, index_code, note_type, trade_date, maturity_date,
                        initial_level, coupon_rate, coupon_barrier_pct, memory_coupon, barrier_pct,
                        autocall_pct, call_premium, buffer_pct, downside_rate, participation,
-                       cap_pct, source_url)
+                       cap_pct, source_url, digital_return, digital_level_pct, fdic_insured)
     select s.cusip, i.issuer_id, s.underlier, s.note_type, s.trade_date, s.maturity_date,
            s.initial_level, s.coupon_rate, s.coupon_barrier_pct, coalesce(s.memory_coupon, false), s.barrier_pct,
            s.autocall_pct, s.call_premium, s.buffer_pct, s.downside_rate, s.participation,
-           s.cap_pct, s.source_url
+           s.cap_pct, s.source_url, s.digital_return, s.digital_level_pct, coalesce(s.fdic_insured, false)
     from stage_notes s
     join issuers i on i.name = s.issuer;
     get diagnostics n_notes = row_count;
