@@ -70,10 +70,17 @@ def main(argv=None):
     s.add_argument("--all", action="store_true", help="every night that has run")
     s = sub.add_parser("fetch-rates", help="download Treasury yields into feeds/rates_YEAR.csv")
     s.add_argument("years", nargs="+", type=int)
-    s = sub.add_parser("fetch-vols", help="download VIX, VXN, RVX and VXD into feeds/vols_YEAR.csv (index volatility)")
+    s = sub.add_parser("fetch-vols", help="download VIX, VXN, RVX, VXD and VIX3M into feeds/vols_YEAR.csv (index volatility)")
     s.add_argument("years", nargs="+", type=int)
-    s = sub.add_parser("fetch-history", help="download a year of closes into feeds/history_YEAR.csv (for volatility)")
-    s.add_argument("year", type=int)
+    s = sub.add_parser("fetch-history", help="download years of closes into feeds/history_YEAR.csv (for volatility)")
+    s.add_argument("years", nargs="+", type=int)
+    s = sub.add_parser("explain", help="every number behind one note's model value, step by step",
+                       description="Prints how a note's model value is built on a night: the market's "
+                                   "volatility today, the long-run level, the average over the note's life, "
+                                   "the skew line, each option at its own volatility, and the calibration "
+                                   "on its trade date.")
+    s.add_argument("cusip")
+    s.add_argument("date", nargs="?", type=_date, help="the night (default: the latest priced)")
     s = sub.add_parser("pricing-setup", help="first time: history, rates, then model values for every night",
                        description="Downloads a year of price history before the first trade date and the "
                                    "Treasury rates since then, then prices every night that has run. Run it "
@@ -148,7 +155,11 @@ def main(argv=None):
             fetch_vols(args.years)
         elif args.command == "fetch-history":
             from .rates import fetch_history
-            fetch_history(args.year)
+            for year in args.years:
+                fetch_history(year)
+        elif args.command == "explain":
+            from .valuation import explain_command
+            explain_command(args.cusip, args.date)
         elif args.command == "pricing-setup":
             from .valuation import setup_inputs
             setup_inputs(args.history_year)

@@ -2,26 +2,35 @@
 
 A structured note is a bond from the issuing bank with options built into its
 payout. Its model value per $1,000 is the expected payout under the standard
-option-pricing assumptions (the underlier moves randomly with a constant
-volatility around the risk-free rate, less dividends), discounted at the
-bank's own borrowing rate: the Treasury rate plus a spread.
+option-pricing assumptions (the underlier moves randomly around the
+risk-free rate, less dividends), discounted at the bank's own borrowing rate:
+the Treasury rate plus a spread.
 
-Two methods, which check each other in the tests:
+Volatility (valuation.Inputs.market builds it each night for each note):
+  * the market's at-the-money volatility over the note's remaining life:
+    today's (a 30-day volatility index, or a stock's recent moves) fading
+    back to its long-run level (horizon_vol);
+  * a skew line through it, so each strike has its own volatility (vol_at):
+    protection against a fall costs more than upside.
 
+Two methods:
   * Notes paid only at maturity (buffered, protected, trigger growth without a
-    call): the expected payout is an integral over the final level, computed
-    exactly (Gauss-Legendre between the payout's kinks).
-  * Notes with coupons or calls: Monte Carlo. Only the check dates matter, so
-    each path is simulated straight from one check date to the next.
+    call, dual directional, digital): the bond plus the options they're made
+    of (replication), each option at its own strike's volatility. With one
+    volatility for every strike this equals the average payout over the final
+    level, integrated exactly (value_integrated); the tests check that.
+  * Notes with coupons or calls: Monte Carlo at one volatility, the skew
+    line's value at the barrier. Only the check dates matter, so each path is
+    simulated straight from one check date to the next.
 
-The spread is calibrated once per note: on its trade date, it's the spread at
-which the model matches the issuer's own estimated value from the filing
-(estimated_value in notes.csv). That spread then stays fixed, so the model
-answers "what would the issuer's own method say today?", given the inputs.
+Calibration (valuation.py): each bank's spread from its principal-protected
+notes, then each other note's at-the-money volatility (the height of the
+whole line) so the model matches the issuer's estimated value on the trade
+date. The gap to the market's volatility is carried forward.
 
 This is a model value, not a price anyone will pay: a dealer's bid is usually
-lower, and the inputs (historical volatility, one flat volatility per
-underlier, approximate dividend yields) are simplifications.
+lower, and the inputs (the skew line's slopes, approximate dividend yields)
+are simplifications.
 """
 
 import datetime
@@ -158,13 +167,38 @@ class Curve:
 
 class Market:
     """One night's inputs for one note: underlier level, volatility, dividend
-    yield and the Treasury curve."""
+    yield and the Treasury curve.
 
-    def __init__(self, date, spot, vol, div, curve):
+    `vol` is the at-the-money volatility (a strike at the forward level).
+    `skew` is how many volatility points (as a fraction: 0.02 = 2 points) are
+    added per 10% a strike sits below the forward, and taken off (half as
+    many) per 10% above it: the volatility for each strike lies on that line
+    (vol_at)."""
+
+    def __init__(self, date, spot, vol, div, curve, skew=0.0):
         self.date, self.spot, self.vol, self.div, self.curve = date, float(spot), float(vol), float(div), curve
+        self.skew = float(skew)
 
     def bumped(self, spot=1.0, vol=0.0):
-        return Market(self.date, self.spot * spot, self.vol + vol, self.div, self.curve)
+        m = Market(self.date, self.spot * spot, self.vol + vol, self.div, self.curve, self.skew)
+        for attr in ("market_vol", "short_vol", "long_vol", "vol_source"):
+            if hasattr(self, attr):
+                setattr(m, attr, getattr(self, attr))
+        return m
+
+    def flat(self):
+        """The same market with no skew: one volatility for every strike."""
+        m = self.bumped()
+        m.skew = 0.0
+        return m
+
+    def forward(self, t):
+        """The underlier's expected level t years out (rates less dividends)."""
+        return self.spot * math.exp((self.curve.rate(t) - self.div) * t)
+
+    def vol_at(self, level, t):
+        """The volatility for an option struck at `level`, t years out."""
+        return _smile(self.vol, self.skew, level / self.forward(t))[0]
 
 
 # ---------------------------------------------------------------------------
@@ -197,7 +231,7 @@ def simulate_cashflows(n, schedule, mkt, missed=0, paths=PATHS, seed=SEED):
     half = paths // 2
     z = rng.standard_normal((half, len(times)))
     z = np.concatenate([z, -z])                      # antithetic pairs
-    s0, sig, q = mkt.spot, mkt.vol, mkt.div
+    s0, sig, q = mkt.spot, path_vol(n, mkt, times[-1]), mkt.div
     logs, prev_t, prev_drift = np.full(len(z), math.log(s0)), 0.0, 0.0
     levels = np.empty_like(z)
     for i, t in enumerate(times):
@@ -286,13 +320,24 @@ def expected_final(n, mkt, t_obs):
 
 
 def value_exact(n, schedule, mkt, spread):
+    """Notes paid only at maturity: the bond plus options they're made of,
+    each option at its own strike's volatility (replication). With no skew
+    this is exactly the average payout over the final level (expected_final),
+    discounted; the tests check that."""
+    pieces, _ = replication(n, schedule, mkt, spread)
+    return sum(p["value"] for p in pieces), 0.0
+
+
+def value_integrated(n, schedule, mkt, spread):
+    """The same value the long way, at one volatility (mkt.vol for every
+    level): the average payout over the final level, discounted."""
     ahead = remaining_schedule(n, schedule, mkt.date)
     final = next((d for d, k in ahead if "maturity" in k), None)
     if final is None:
         raise PricingError("no final valuation date left")
     t_obs = (final - mkt.date).days / YEAR
     t_pay = max((n["maturity_date"] - mkt.date).days / YEAR, t_obs)
-    return expected_final(n, mkt, t_obs) * mkt.curve.discount(t_pay, spread), 0.0
+    return expected_final(n, mkt, t_obs) * mkt.curve.discount(t_pay, spread)
 
 
 def value(n, schedule, mkt, spread, missed=0):
@@ -322,9 +367,10 @@ def solve_spread(n, schedule, mkt, target, missed=0):
         final = next(d for d, k in ahead if "maturity" in k)
         t_obs = (final - mkt.date).days / YEAR
         t_pay = max((n["maturity_date"] - mkt.date).days / YEAR, t_obs)
-        e = expected_final(n, mkt, t_obs)
-        # e * exp(-(r + s) t) = target  =>  s = ln(e / target) / t - r
-        return math.log(e / float(target)) / t_pay - mkt.curve.rate(t_pay)
+        # Every piece is paid on the maturity date, so the value at spread s is
+        # the value at no spread times exp(-s t):  s = ln(v0 / target) / t.
+        v0 = value_exact(n, schedule, mkt, 0.0)[0]
+        return math.log(v0 / float(target)) / t_pay
     times, cash = simulate_cashflows(n, schedule, mkt, missed)
 
     def pv(s):
@@ -375,11 +421,97 @@ def ewma_vol(closes, lam=EWMA_LAMBDA, window=252, minimum=60):
     return math.sqrt(var * 252)
 
 
-# The option market charges more volatility for protection far below today's
-# level (the "skew"). These notes have effectively sold protection at their
-# barrier or buffer, so their volatility gets this many extra points per 10%
-# that level sits below today's price. A simple fixed assumption.
-SKEW_PER_10PCT = {"index": 0.04, "stock": 0.02}
+# ---------------------------------------------------------------------------
+# Volatility over a note's life: today's level fades back to the long-run level
+#
+# Volatility comes in bursts that die away: after a spike the market expects
+# it to drift back to its usual level, halfway in about HALF_LIFE_DAYS. A note
+# lives for years, so what matters is the average variance over its remaining
+# life, not today's. With variance v0 now, long-run variance vL and fading
+# speed k = ln 2 / half-life, the average over the next T years is
+#     vL + (v0 - vL) * (1 - exp(-k T)) / (k T)
+# (the GARCH variance term structure). A volatility index such as the VIX is
+# itself an average over its own 30 days, so it's first scaled to "now" by
+# the same formula at 30 days.
+
+HALF_LIFE_DAYS = 61          # used until it's fitted from VIX and VIX3M (fit_half_life)
+VIX_DAYS = 30                # the VIX, VXN, RVX and VXD look 30 days ahead
+VIX3M_DAYS = 91              # the VIX3M looks three months ahead
+
+
+def fade(t, half_life_days):
+    """Average over the next t years of a gap that halves every
+    half_life_days: (1 - exp(-k t)) / (k t). 1 for t = 0; falls toward 0."""
+    k = math.log(2) / (half_life_days / YEAR)
+    kt = k * max(t, 0.0)
+    return 1.0 if kt < 1e-9 else (1 - math.exp(-kt)) / kt
+
+
+def horizon_vol(short_vol, long_vol, t, half_life_days, short_days=0):
+    """The average volatility over the next t years. `short_vol` is today's
+    (a 30-day index has short_days = 30, a recent-weighted average of daily
+    moves 0); `long_vol` is the level it fades back to. Without a long-run
+    level, today's volatility is used for the whole life."""
+    if long_vol is None or short_vol is None:
+        return short_vol
+    vL, vs = long_vol ** 2, short_vol ** 2
+    now = vL + (vs - vL) / fade(short_days / YEAR, half_life_days)      # variance today
+    v = vL + (now - vL) * fade(t, half_life_days)
+    return math.sqrt(max(v, 0.0001))
+
+
+def fit_half_life(rows, low=10, high=365):
+    """The half-life (whole days) that best turns the 30-day index into the
+    3-month one: rows of (VIX, VIX3M, long-run vol) on the same days. Returns
+    (half-life, rows used), or (None, 0) with too few rows."""
+    rows = [r for r in rows if None not in r]
+    if len(rows) < 60:
+        return None, 0
+    v1, v3, lr = (np.array(c, dtype=float) for c in zip(*rows))
+    vL = lr * lr
+    best = None
+    for h in range(low, high + 1):
+        # horizon_vol(v1, lr, 3 months, h, 30 days) for every row at once
+        ratio = fade(VIX3M_DAYS / YEAR, h) / fade(VIX_DAYS / YEAR, h)
+        pred = np.sqrt(np.maximum(vL + (v1 * v1 - vL) * ratio, 0.0001))
+        err = float(np.sum((pred - v3) ** 2))
+        if best is None or err < best[0]:
+            best = (err, h)
+    return best[1], len(rows)
+
+
+# The option market charges more volatility for protection far below the
+# market than for upside far above it (the "skew"). The volatility for each
+# strike lies on a line through the at-the-money volatility (a strike at the
+# forward, the level the market is expected to reach by then): rising this
+# much per 10% below the forward for an option a year out, and falling half
+# as fast above it (the upside is flatter). The line flattens for longer
+# options, roughly with the square root of time: half as steep at 4 years.
+# Conventions, not data: the issuer's estimated value then sets the height of
+# the line for each note.
+SKEW_1Y_PER_10PCT = {"index": 0.035, "stock": 0.02}
+UPSIDE_SKEW = 0.5                   # above the forward, this fraction of the slope
+SKEW_SHORTEST_YEARS = 0.25          # no steeper than at 3 months
+MONEYNESS_RANGE = (0.4, 1.6)        # the line is flat beyond 40% and 160% of the forward
+VOL_FLOOR = 0.03
+
+
+def skew_slope(t, is_index):
+    """Volatility points (as a fraction) per 10% of moneyness, for t years."""
+    return SKEW_1Y_PER_10PCT["index" if is_index else "stock"] / math.sqrt(max(t, SKEW_SHORTEST_YEARS))
+
+
+def _smile(atm, skew, moneyness):
+    """(volatility, its slope per unit of moneyness) at moneyness = strike /
+    forward: atm + skew * 10 * (1 - moneyness) below the forward, half as
+    steep above, flat outside MONEYNESS_RANGE and never below VOL_FLOOR."""
+    m = min(max(moneyness, MONEYNESS_RANGE[0]), MONEYNESS_RANGE[1])
+    slope = skew * 10 * (1 if m < 1 else UPSIDE_SKEW)
+    v = atm + slope * (1 - m)
+    if v <= VOL_FLOOR:
+        return VOL_FLOOR, 0.0
+    inside = MONEYNESS_RANGE[0] < moneyness < MONEYNESS_RANGE[1]
+    return v, (-slope if inside else 0.0)
 
 
 def protection_level(n):
@@ -388,13 +520,13 @@ def protection_level(n):
     return None if p is None else float(n["initial_level"]) * p
 
 
-def skewed_vol(n, atm_vol, spot, is_index):
-    """At-the-money volatility plus the skew at the note's protection level."""
+def path_vol(n, mkt, t):
+    """The one volatility a simulated note (coupons or calls) runs at: the
+    line's value at its barrier or buffer on the final valuation date (t
+    years out), where the investor's risk sits; at-the-money for notes with
+    no downside."""
     k = protection_level(n)
-    if k is None or atm_vol is None:
-        return atm_vol
-    below = max(0.0, 1 - k / float(spot))
-    return atm_vol + SKEW_PER_10PCT["index" if is_index else "stock"] * below * 10
+    return mkt.vol if k is None else mkt.vol_at(k, t)
 
 
 # Volatilities tried first when solving, to find where the answer lies.
@@ -441,50 +573,68 @@ def _nd(x):
     return 0.5 * (1 + math.erf(x / math.sqrt(2)))
 
 
-def _undiscounted(kind, f, k, sig, t):
+def _undiscounted(kind, f, k, sig, t, dsig_dk=0.0):
     """Expected payoff (per unit of the underlier's move x = level / start) of
     a call, put, digital call or digital put struck at k, when x's forward is
-    f: Black's formula, before discounting."""
+    f: Black's formula, before discounting.
+
+    A digital is the limit of a tight call spread, so when the volatility
+    changes with the strike (dsig_dk, per unit of k) it picks up the call's
+    sensitivity to volatility times that slope: with the usual skew (falling
+    with the strike) a digital call is worth more than N(d2) says."""
     sd = sig * math.sqrt(t)
     d1 = (math.log(f / k) + 0.5 * sd * sd) / sd
     d2 = d1 - sd
+    if kind in ("digital call", "digital put"):
+        vega = f * math.exp(-0.5 * d1 * d1) / math.sqrt(2 * math.pi) * math.sqrt(t)
+        up = min(max(_nd(d2) - vega * dsig_dk, 0.0), 1.0)       # pays if x finishes above k
+        return up if kind == "digital call" else 1 - up
     return {"call": f * _nd(d1) - k * _nd(d2),
-            "put": k * _nd(-d2) - f * _nd(-d1),
-            "digital call": _nd(d2),
-            "digital put": _nd(-d2)}[kind]
+            "put": k * _nd(-d2) - f * _nd(-d1)}[kind]
 
 
 def replication(n, schedule, mkt, spread):
     """The note split into a bond and options, each valued with Black-Scholes
-    at the note's own volatility and discounted at the issuer's rate (the
-    bank owes every piece). Returns (pieces, static): each piece a dict with
-    kind ('bond', 'call', 'put', 'digital call', 'digital put'), side (+1
-    bought by the investor, -1 sold), strike (a fraction of the start, None
-    for the bond), amount (dollars per $1,000: the size of an option, or what
-    a digital or the bond pays), date it settles, and value per $1,000.
+    and discounted at the issuer's rate (the bank owes every piece). Returns
+    (pieces, static): each piece a dict with kind ('bond', 'call', 'put',
+    'digital call', 'digital put'), side (+1 bought by the investor, -1
+    sold), strike (a fraction of the start, None for the bond), amount
+    (dollars per $1,000: the size of an option, or what a digital or the bond
+    pays), date it settles, vol (the volatility it's valued at) and value per
+    $1,000.
 
-    For notes paid only at maturity (static=True) the pieces add up exactly to
-    the model value. For notes with coupons or calls they're the note as if it
-    were never called and coupons had no memory; the simulation's value less
-    their total is what the call and memory features are worth."""
+    For notes paid only at maturity (static=True) each option is valued at its
+    own strike's volatility (Market.vol_at) and the pieces are the model value.
+    For notes with coupons or calls they're the note as if it were never
+    called and coupons had no memory, at the one volatility the simulation
+    uses (path_vol); the simulation's value less their total is what the call
+    and memory features are worth."""
     ahead = remaining_schedule(n, schedule, mkt.date)
     final = next((d for d, k in ahead if "maturity" in k), None)
     if final is None:
         raise PricingError("no final valuation date left")
     start = float(n["initial_level"])
     x0 = mkt.spot / start
+    static = maturity_only(n, schedule)
+    one_vol = None if static else path_vol(n, mkt, (final - mkt.date).days / YEAR)
 
     def piece(kind, side, strike, amount, obs, pay=None):
         t = max((obs - mkt.date).days / YEAR, 1e-6)
         tp = max(((pay or obs) - mkt.date).days / YEAR, t)
         df = mkt.curve.discount(tp, spread)
+        sig = None
         if kind == "bond":
             v = amount * df
         else:
             f = x0 * math.exp((mkt.curve.rate(t) - mkt.div) * t)
-            v = amount * df * _undiscounted(kind, f, strike, mkt.vol, t)
+            if one_vol is not None:
+                sig, slope = one_vol, 0.0
+            else:
+                sig, slope = _smile(mkt.vol, mkt.skew, strike / f)
+                slope /= f                     # per unit of the strike (a fraction of the start)
+            v = amount * df * _undiscounted(kind, f, strike, sig, t, slope)
         return {"kind": kind, "side": side, "strike": strike, "amount": amount,
-                "date": pay or obs, "value": side * v}
+                "date": pay or obs, "vol": sig, "value": side * v}
 
     mat, t = n["maturity_date"], n["note_type"]
     out = [piece("bond", 1, None, 1000.0, final, mat)]
@@ -541,7 +691,7 @@ def replication(n, schedule, mkt, spread):
         for d, kinds in ahead:
             if "coupon" in kinds:
                 out.append(piece("digital call", 1, cb, 1000 * coupon, d, mat if d == final else None))
-    return out, maturity_only(n, schedule)
+    return out, static
 
 
 def bs_call(s, k, t, r, q, sig):

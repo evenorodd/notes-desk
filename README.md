@@ -165,11 +165,12 @@ python3 notes_desk.py nightly 2026-11-23          # load the prices, run the job
 python3 notes_desk.py nightly --fetch             # fetch today's closes and run, in one step
 python3 notes_desk.py catch-up                    # run every night missed since the last run (for schedules)
 python3 notes_desk.py backfill 2026-01-01         # download history and replay every night since then
-python3 notes_desk.py pricing-setup               # once: earlier prices, rates and VIX/VXN/RVX/VXD, then price every night
+python3 notes_desk.py pricing-setup               # once: earlier prices, rates and volatility indexes, then price every night
 python3 notes_desk.py price --all                 # reprice every night (each run prices itself normally)
 python3 notes_desk.py fetch-rates 2026            # Treasury yields into feeds/rates_2026.csv
-python3 notes_desk.py fetch-vols 2026             # VIX, VXN, RVX and VXD into feeds/vols_2026.csv
-python3 notes_desk.py fetch-history 2025          # a year of closes into feeds/history_2025.csv
+python3 notes_desk.py fetch-vols 2026             # VIX, VXN, RVX, VXD and VIX3M into feeds/vols_2026.csv
+python3 notes_desk.py fetch-history 2024 2025     # years of closes into feeds/history_YEAR.csv
+python3 notes_desk.py explain 61781TPV9           # every number behind one note's model value
 python3 notes_desk.py add-notes new_notes.csv     # add notes, building their check dates
 python3 notes_desk.py serve                       # the website, at http://localhost:8000
 python3 notes_desk.py export                      # save the website as files to share
@@ -254,7 +255,7 @@ The database does the financial work; Python handles files, scheduling and repor
 | `desk/fetch.py` | `fetch-prices`: gets closes (and any stock splits) from Yahoo Finance's daily price feed |
 | `desk/pricing.py` | The pricing maths: payout rules, exact integration, Monte Carlo, calibration |
 | `desk/valuation.py` | `price` and `pricing-setup`: gathers the inputs, calibrates each note, stores the values |
-| `desk/rates.py` | `fetch-rates`, `fetch-vols` and `fetch-history`: Treasury yields, VIX/VXN/RVX/VXD, a year of earlier closes |
+| `desk/rates.py` | `fetch-rates`, `fetch-vols` and `fetch-history`: Treasury yields, VIX/VXN/RVX/VXD/VIX3M, earlier closes |
 | `desk/web.py` | `serve` and `export`: the website (dashboard, notes, one page per note, pricing, runs) |
 | `desk/tools.py`, `desk/mcp_server.py` | `mcp`: the AI assistant's tools, and the server that offers them |
 | `desk/report.py` | The morning report and the every-note CSV |
@@ -762,12 +763,14 @@ in the `model_value` column of the notes CSV, and in Claude's tools.
 
 **How it works.** A structured note is a bond from the issuing bank with
 options built into its payout. The model value is the expected payout under
-standard option-pricing assumptions (the underlier moves randomly with a
-constant volatility, drifting at the Treasury rate less dividends), discounted
-at the bank's borrowing rate: the Treasury rate plus a spread.
+standard option-pricing assumptions (the underlier moves randomly, drifting at
+the Treasury rate less dividends), discounted at the bank's borrowing rate: the
+Treasury rate plus a spread.
 
 - Notes paid only at maturity (buffered, protected, dual directional, digital,
-  and trigger growth without a call) are valued exactly.
+  and trigger growth without a call) are valued exactly, as the bond plus the
+  options they're made of, each option at its own strike's volatility (the
+  skew: see "The market's volatility" below).
 - Notes with coupons or calls (income notes, callable buffered and trigger
   growth notes) are valued
   by Monte Carlo: 20,000 simulated paths, checked on each coupon and call date.
@@ -792,8 +795,9 @@ discount       = e^−(Treasury rate + spread) × years
 
 The probabilities come from the standard assumption that the underlier's
 percentage moves follow a bell curve: centred on today's level grown at the
-Treasury rate less dividends, with a width of volatility × √years. The app adds
-the sum up exactly, over the whole curve (`expected_final` in `desk/pricing.py`).
+Treasury rate less dividends, with a width of volatility × √years. With one
+volatility, the sum can be added up exactly over the whole curve
+(`expected_final` in `desk/pricing.py`). The example below does that.
 
 **Example:** a buffered note, start 100, 15% buffer, gains capped at +20%, 2
 years, on an index with 15% volatility and 1.2% dividends; Treasury rate 3.7%,
@@ -814,14 +818,23 @@ through the buffer more likely, and the cap stops it benefiting from big rises.
 
 The same answer comes from options: the note is a bond plus a call at 100,
 minus a call at 120 (the cap), minus a put at 85 (the loss past the buffer),
-each priced with Black–Scholes. The tests check the two methods agree.
+each priced with Black–Scholes. The tests check the two methods agree to the
+cent.
+
+**What the app actually does** is the options version, with each option at its
+own volatility from the skew line: the put at 85 a little above the
+at-the-money volatility, the call at 120 a little below. That's the same as a
+bell curve with a fatter tail on the downside, which is how the option market
+prices them. A bell curve has only one width, so it can't do that; the options
+can.
 
 ### Each note as a bond plus options
 
 Every note's page splits it into these pieces (`replication` in
-`desk/pricing.py`), each with its strike, size and value per $1,000. Each
-option uses the note's own volatility and is discounted at the bank's rate,
-since the bank owes every piece. Levels are a share of the start:
+`desk/pricing.py`), each with its strike, size, volatility and value per
+$1,000. Each option is valued at its own strike's volatility and discounted at
+the bank's rate, since the bank owes every piece. Levels are a share of the
+start:
 
 | Note type | The investor owns | The investor has sold |
 |---|---|---|
@@ -833,12 +846,19 @@ since the bank owes every piece. Levels are a share of the start:
 | Income | A bond paying $1,000; one digital call per coupon date, paying the coupon if at or above the coupon barrier | A put and a digital put at the barrier, as above |
 
 The sold options pay for the bought ones. For notes paid only at maturity the
-pieces add up exactly to the model value (the tests check it, and on the real
-book every one agrees to within half a cent). An early call can end a note on
-any call date, cancelling every piece after it, so it can't be written as fixed
-options: the page shows the pieces as if there were no call, and the
-simulation's value less their total is what the call (and any memory coupon)
-adds or takes away.
+pieces are the model value. With one volatility for every strike, they equal
+the average payout worked out the long way. The tests check that for every
+type, so the two methods check each other. A digital
+(a fixed amount if the level ends above or below a strike) is a tight call
+spread, so with the skew it's worth a little more or less than the bell curve
+says; the tests check it against a call spread priced on the skew line.
+
+An early call can end a note on any call date, cancelling every piece after
+it, so it can't be written as fixed options: the page shows the pieces as if
+there were no call, and the simulation's value less their total is what the
+call (and any memory coupon) adds or takes away. A simulation can only run at
+one volatility, so these notes use the skew line's value at the barrier, where
+the investor's risk sits, and so do their pieces.
 
 ### Simulation, for notes with coupons or calls
 
@@ -918,10 +938,11 @@ it (`calibrate` in `desk/valuation.py`):
    page. (A little below Treasuries is normal: banks fund and hedge off swap
    rates, which sit below them.)
 2. **Each other note's volatility:** with its bank's spread fixed, the note is
-   solved for the volatility that makes the model match its estimated value
-   (`solve_vol`): what the bank effectively used. Its **gap** to the market's
-   volatility that day is kept, and every night after, the note's volatility
-   is the market's volatility plus that gap. Anchor notes keep their own spread
+   solved for the at-the-money volatility that makes the model match its
+   estimated value (`solve_vol`): the whole skew line moved up or down, its
+   slope unchanged. That's what the bank effectively used. Its **gap** to the
+   market's volatility that day is kept, and every night after, the note's
+   at-the-money volatility is the market's plus that gap. Anchor notes keep their own spread
    and use the market's volatility as it is. A note traded before the price
    history begins has nothing to match on its trade date, so it uses the
    market's volatility as it is, and is flagged.
@@ -936,19 +957,42 @@ spread soaks up the error (we saw +554 and −345 bp) and freezes it for the
 note's life. Splitting the two keeps each number meaningful: spreads that look
 like bank credit, and volatilities you can compare with the market's.
 
-**The market's volatility** for a note, on any date:
+**The market's volatility** for a note, on any date, in three parts
+(`python3 notes_desk.py explain CUSIP` prints every number for one note):
 
-- **Indexes:** the option market's own, at the money: VIX for the S&P 500, VXN
-  for the Nasdaq-100, RVX for the Russell 2000, VXD for the Dow (Cboe, from
-  FRED).
-- **Single stocks:** their own daily moves over the past year, with recent
-  weeks weighted most (an exponentially weighted average; a weight of 0.97 on
-  the day before, so about a month's half-life), so a calm year followed by a
-  wild month counts as wild.
-- **Plus skew:** protection far below today's level costs more volatility in
-  the option market. These notes have effectively sold protection at their
-  barrier or buffer, so 4 points are added per 10% that level sits below
-  today's price for indexes, 2 for stocks. A fixed, simple assumption.
+1. **Today's.** Indexes: the option market's own for the next 30 days: VIX for
+   the S&P 500, VXN for the Nasdaq-100, RVX for the Russell 2000, VXD for the
+   Dow (Cboe, from FRED). Single stocks: their own daily moves over the past
+   year, with recent weeks weighted most (an exponentially weighted average; a
+   weight of 0.97 on the day before, so about a month's half-life), so a calm
+   year followed by a wild month counts as wild.
+2. **Over the note's life.** Volatility comes in bursts that die away: after a
+   spike, the market expects it to drift back to its usual level. A note lasts
+   years, so it uses the average over its remaining life, not today's level
+   (`horizon_vol`):
+   ```
+   average variance = long-run + (today − long-run) × (1 − e^−kT) / kT
+   k = ln 2 / half-life,  T = years left,  variances = volatility²
+   ```
+   The **long-run level** is the volatility index's average (in variance) over
+   the last 10 years on file, or a stock's own volatility over the last 3 years
+   of closes. The **half-life** is fitted: the VIX looks 30 days ahead and the
+   VIX3M three months ahead (both from FRED), and the half-life is the one that
+   best turns one into the other on every day both are on file
+   (`fit_half_life`). Without the VIX3M it's 61 days. A 30-day index is already
+   an average over its 30 days, so it's first scaled back to "today" by the same
+   formula. So one spike day in a stock (NVDA's +31% in November) no longer
+   prices its notes as if that volatility lasted their whole life.
+3. **Skew: a volatility for each strike.** The option market charges more for
+   protection far below the market than for upside far above it. Each option
+   is valued at its own strike's volatility, on a line through the at-the-money
+   volatility at the **forward** (today's level grown at the Treasury rate less
+   dividends, where the market is expected to be by then): 3.5 points more per
+   10% below the forward for an index option a year out (2 for a stock), half as
+   steep above it, flat beyond 40% and 160% of the forward. The line flattens
+   for longer options, with the square root of years (half as steep at 4
+   years). These slopes are conventions, not market data: each note's
+   calibration then sets the line's height.
 
 If no volatility between 2% and 200% matches a note's estimated value, or its
 filing gives none, the note uses the market's volatility unadjusted and is
@@ -959,8 +1003,8 @@ marked **check**, with the reason on its page.
 | File | What | Where from |
 |---|---|---|
 | `feeds/rates_YEAR.csv` | Treasury par yields, every maturity, every day | US Treasury (FRED as a fallback): `fetch-rates` |
-| `feeds/history_YEAR.csv` | A year of closes before the book starts, for volatility on early trade dates | Yahoo: `fetch-history` |
-| `feeds/vols_YEAR.csv` | VIX, VXN, RVX and VXD, every day | FRED: `fetch-vols` |
+| `feeds/history_YEAR.csv` | Closes before the book starts: a year for volatility on early trade dates, three for each stock's long-run level | Yahoo: `fetch-history` |
+| `feeds/vols_YEAR.csv` | VIX, VXN, RVX, VXD and VIX3M, every day, for ten years (the long-run level) | FRED: `fetch-vols` |
 | `real_notes/dividend_yields.csv` | Expected dividend yield per underlier | Approximate; edit as needed |
 | `real_notes/estimated_values.csv` | The issuer's estimated value on each trade date | Each note's 424B2 filing |
 
@@ -979,11 +1023,15 @@ latest night) or `price --all`.
 
 **Limits, worth knowing:**
 
-- One volatility per note, where an issuer uses a full surface that varies by
-  level and maturity; the skew allowance is a fixed assumption, and VIX-style
-  indexes are 30-day volatility, applied to notes of every length. The gap
-  calibrated on the trade date absorbs most of the difference, but assumes the
-  bank's volatility moves with the market's.
+- The skew line's slopes are conventions, not market data, and the same for
+  every index (2 for stocks); only its height is calibrated to each note. An
+  issuer uses a full volatility surface from the option market.
+- The fading is one half-life for everything, fitted on the S&P 500; the
+  Nasdaq-100, Russell 2000, Dow and stocks are assumed to fade at the same pace.
+- Notes with coupons or calls are simulated at one volatility (the skew line at
+  the barrier); a full skew there needs a heavier model (local volatility).
+- The gap calibrated on the trade date assumes the bank's volatility moves with
+  the market's.
 - Single stocks have no free implied-volatility source, so theirs comes from
   recent prices.
 - Dividend yields are approximate.

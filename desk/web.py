@@ -776,18 +776,27 @@ def model_value_panel(n, val, vhist, cal, d):
             lv.append(("At issue", float(cal[0]), "call"))
         parts.append(svg_price_chart([(r, v) for r, v in vhist], lv))
     if val:
-        mv, err, delta, vega, vol, div, rate, spread, method, market_vol = val
+        mv, err, delta, vega, vol, div, rate, spread, method, market_vol, short_vol, long_vol, skew = val
         source = cal[2] if cal else ""
         gap = float(cal[5] or 0) if cal else 0.0
         bank = esc(cal[8]) if cal else "the issuer"
+        life = ""
+        if short_vol is not None:
+            life = (f" (today's {pct(short_vol, places=1)} fading back to its long-run {pct(long_vol, places=1)} "
+                    f"over the note's remaining life)" if long_vol is not None else
+                    f" (today's {pct(short_vol, places=1)}: not enough history for a long-run level)")
         if source == "anchor":
-            vol_text = f"{pct(vol, places=1)}: the market's, as this note's value hardly depends on it"
+            vol_text = (f"{pct(vol, places=1)} at the money: the market's{life}, as this note's value hardly "
+                        f"depends on it")
             spread_text = (f"{float(spread) * 10000:,.0f} bp, its own: solved so the model matches the issuer's "
                            f"estimated value on the trade date (it helps set {bank}'s spread)")
         else:
-            vol_text = (f"{pct(vol, places=1)} = the market's {pct(market_vol, places=1)} "
+            vol_text = (f"{pct(vol, places=1)} at the money = the market's {pct(market_vol, places=1)}{life} "
                         f"{'+' if gap >= 0 else '−'} {abs(gap) * 100:.1f} points from {bank}'s own pricing"
                         if market_vol is not None else pct(vol, places=1))
+        if skew is not None:
+            vol_text += (f". Skew: {float(skew) * 100:.1f} points more per 10% below the expected level, "
+                         f"{float(skew) * 50:.1f} less per 10% above")
             spread_text = f"{float(spread) * 10000:,.0f} bp, {bank}'s (from protected notes, which barely depend on volatility)"
         if cal and cal[6]:
             vol_text += f' {chip("check", "warn")} <span class="note">{esc(cal[6])}</span>'
@@ -824,14 +833,14 @@ def replication_pieces(conn, n, d, level):
         pieces, static = pricing.replication(note, inputs.schedule.get(n["note_id"], []), mkt, spread)
     except pricing.PricingError:
         return None
-    return pieces, static, mkt.vol
+    return pieces, static, mkt
 
 
 def replication_panel(n, rep, val):
     """'What it's made of': the bond and options, with what each is worth."""
     if not rep:
         return ""
-    pieces, static, vol = rep
+    pieces, static, mkt = rep
     u, start = esc(n["index_code"]), float(n["initial_level"])
     prot = "buffer" if n["buffer_pct"] is not None else "barrier"
     dual = n["note_type"] == "dual_directional"
@@ -847,11 +856,11 @@ def replication_panel(n, rep, val):
         if p["kind"] == "bond":
             what = (f"<b>Insured deposit</b> at {esc(n['issuer'])}: pays $1,000 on {p['date']}"
                     if n.get("fdic_insured") else f"<b>Bond</b> from {esc(n['issuer'])}: pays $1,000 on {p['date']}")
-            rows.append((what, "—", money(amt), p["value"]))
+            rows.append((what, "—", money(amt), None, p["value"]))
         elif p["kind"] == "call":
             what = ("<b>Buy a call</b>: the gain above the start" if side > 0
                     else "<b>Sell a call</b>: gives up gains past the cap")
-            rows.append((what, strike(k), f"on {money(amt)} of {u}", p["value"]))
+            rows.append((what, strike(k), f"on {money(amt)} of {u}", p["vol"], p["value"]))
         elif p["kind"] == "put":
             if side < 0:
                 what = (f"<b>Sell puts</b>: end the gain on a fall at the {prot}, and the losses below it" if dual
@@ -860,50 +869,56 @@ def replication_panel(n, rep, val):
             else:
                 what = ("<b>Buy a put</b> at the start: pays the fall as a gain" if dual and k == 1
                         else "<b>Buy a put</b>: losses stop at $0")
-            rows.append((what, strike(k), f"on {money(amt)} of {u}", p["value"]))
+            rows.append((what, strike(k), f"on {money(amt)} of {u}", p["vol"], p["value"]))
         elif p["kind"] == "digital put":
             what = (f"<b>Sell a digital put</b>: the gain on a fall disappears below the {prot}"
                     + (" (and the protection with it)" if prot == "barrier" else "") if dual
                     else f"<b>Sell a digital put</b>: the protection disappears below the {prot}")
-            rows.append((what, strike(k), f"pays {money(amt, True)} if below", p["value"]))
+            rows.append((what, strike(k), f"pays {money(amt, True)} if below", p["vol"], p["value"]))
         elif p["kind"] == "digital call" and not income:
             what = f"<b>Buy a digital call</b>: the fixed return, if {u} ends at or above the strike"
-            rows.append((what, strike(k), f"pays {money(amt, True)} if above", p["value"]))
+            rows.append((what, strike(k), f"pays {money(amt, True)} if above", p["vol"], p["value"]))
     if coupons:
         c = coupons[0]
         rows.append((f"<b>Buy {len(coupons)} digital calls</b>: one per coupon date left, each paying the coupon "
                      f"if {u} is at or above the coupon barrier",
-                     strike(c["strike"]), f"{money(c['amount'], True)} each", sum(p["value"] for p in coupons)))
+                     strike(c["strike"]), f"{money(c['amount'], True)} each", c["vol"],
+                     sum(p["value"] for p in coupons)))
     total = sum(p["value"] for p in pieces)
     body = "".join(f"<tr><td>{w}</td><td class=\"n\">{s}</td><td class=\"n\">{z}</td>"
-                   f"<td class=\"n\">{money(v, True)}</td></tr>" for w, s, z, v in rows)
+                   f"<td class=\"n\">{'—' if sv is None else pct(sv, places=1)}</td>"
+                   f"<td class=\"n\" style=\"white-space:nowrap\">{money(v, True)}</td></tr>" for w, s, z, sv, v in rows)
     if static:
-        foot = (f'<tr><td><b>Total: the model value</b></td><td></td><td></td>'
+        foot = (f'<tr><td><b>Total: the model value</b></td><td></td><td></td><td></td>'
                 f'<td class="n"><b>{money(total, True)}</b></td></tr>')
-        lead = "Paid only at maturity, so these pieces are the whole note: they add up exactly to its model value."
+        lead = ("Paid only at maturity, so these pieces are the whole note: their total is its model value. Each "
+                f"option is valued at its own strike's volatility, on a line through {pct(mkt.vol, places=1)} at the "
+                f"expected level that rises {float(mkt.skew) * 100:.1f} points per 10% below it (the skew: "
+                "protection against a fall costs more) and falls half as fast above it.")
     else:
         mv = float(val[0]) if val else None
         feats = [x for x, on in (("the early call", n["autocall_pct"] is not None),
                                  ("memory coupons", n["note_type"] == "income" and n["memory_coupon"])) if on]
-        foot = f'<tr><td>Total of these pieces</td><td></td><td></td><td class="n">{money(total, True)}</td></tr>'
+        foot = f'<tr><td>Total of these pieces</td><td></td><td></td><td></td><td class="n">{money(total, True)}</td></tr>'
         if mv is not None and feats:
             foot += (f'<tr><td>{esc(" and ".join(feats)).capitalize()}: the rest of the model value</td><td></td><td></td>'
-                     f'<td class="n">{money(mv - total, True)}</td></tr>'
-                     f'<tr><td><b>Model value</b> (from the simulation)</td><td></td><td></td>'
+                     f'<td></td><td class="n">{money(mv - total, True)}</td></tr>'
+                     f'<tr><td><b>Model value</b> (from the simulation)</td><td></td><td></td><td></td>'
                      f'<td class="n"><b>{money(mv, True)}</b></td></tr>')
         lead = (f"These pieces are the note as if {' and '.join(feats) or 'nothing'} didn't exist. "
                 + ("A call can end the note on any call date, which cancels every piece that comes after it, so it "
                    "can't be written as fixed options; the simulation values it, and the difference is shown below."
-                   if feats else "With no call or memory, they're the whole note."))
+                   if feats else "With no call or memory, they're the whole note.")
+                + " The simulation runs at one volatility, the skew line's value at the barrier, where the "
+                "investor's risk sits; the pieces use it too, so the difference is only the call and memory.")
     return (f'<div class="panel"><h2>What it\'s made of: a bond plus options</h2>'
-            f'<p class="note">{lead} Each option is valued with Black–Scholes at the note\'s volatility '
-            f'({pct(vol, places=1)}) and '
+            f'<p class="note">{lead} Each option is valued with Black–Scholes and '
             + ('discounted at the Treasury rate, since the deposit is FDIC-insured. ' if n.get("fdic_insured")
                else f'discounted at {esc(n["issuer"])}\'s rate, since the bank owes every piece. ')
             + f'<b>Buy</b> = the investor owns it; <b>sell</b> = the investor has sold it to the bank, which is how the '
             f'note pays for its gains or coupons. Values per $1,000 of the note.</p>'
             f'<div class="scroll"><table class="wrap"><thead><tr><th>Piece</th><th class="n">Strike</th><th class="n">Size</th>'
-            f'<th class="n">Value</th></tr></thead><tbody>{body}{foot}</tbody></table></div></div>')
+            f'<th class="n">Volatility</th><th class="n">Value</th></tr></thead><tbody>{body}{foot}</tbody></table></div></div>')
 
 
 def pricing_paths():
@@ -986,7 +1001,7 @@ def note_page(conn, cusip, query):
     val = vhist = cal = None
     if has_pricing(conn):
         val = db.rows(conn, """select model_value, std_error, delta_1pct, vega_1pt, vol, div_yield, rate, spread, method,
-                                      market_vol
+                                      market_vol, short_vol, long_vol, skew
                                from note_valuations where note_id = %s and run_date = %s""", (n["note_id"], d))
         val = val[0] if val else None
         vhist = db.rows(conn, """select run_date, model_value from note_valuations where note_id = %s
@@ -1093,16 +1108,26 @@ thousands of price paths and applying the note's rules on each check date.</p>
 depends on volatility, its principal-protected notes: each is solved for the spread that matches its
 estimated value, and the bank's spread is their median (a bank with none takes the median of all of them;
 market-linked CDs don't count, being FDIC-insured). (2) Every other note takes its bank's spread
-and is solved for the <b>volatility</b> that matches its estimated value: what the bank effectively used. Its gap
-to the market's volatility that day is kept and added to the market's volatility every night after.</p>
+and is solved for the <b>volatility</b> that matches its estimated value: the whole skew line moved up or down
+until the model agrees with the bank. Its gap to the market's volatility that day is kept and added to the market's
+volatility every night after.</p>
 <p><b>Worked through with real notes:</b> PRICING_WALKTHROUGH.md in the project folder prices two
 Morgan Stanley notes step by step, from the day each was sold to a night's price, with every number explained.</p>
-<p><b>Market volatility:</b> VIX, VXN, RVX and VXD (the option market's own, from Cboe via FRED) for the S&amp;P 500,
-Nasdaq-100, Russell 2000 and Dow; for single stocks, their own recent prices, with recent weeks weighted most. Plus a
-fixed allowance for skew: protection far below today's level costs more volatility (4 points per 10% below for
-indexes, 2 for stocks).</p>
-<p><b>Limits:</b> one volatility per note, where an issuer uses a full surface; the skew allowance is a fixed
-assumption; dividend yields are approximate. The value is not a price a dealer would pay: bids are usually lower.</p></div></div>
+<p><b>Market volatility, today:</b> VIX, VXN, RVX and VXD (the option market's own for the next 30 days, from
+Cboe via FRED) for the S&amp;P 500, Nasdaq-100, Russell 2000 and Dow; for single stocks, their own recent prices,
+with recent weeks weighted most.</p>
+<p><b>Over the note's life:</b> a volatility spike dies away, so a note lasting years isn't priced as if today's
+level lasts. Today's volatility fades back to its long-run level (the volatility index's 10-year average, or a
+stock's own volatility over 3 years), halfway in a <b>half-life</b> fitted to the VIX against the 3-month VIX3M.
+The note uses the average over its remaining life.</p>
+<p><b>Skew, a volatility for each strike:</b> protection against a fall costs more volatility than upside does. Each
+option in a note is valued at its own strike's volatility, on a line through the at-the-money level: 3.5 points
+more per 10% below the expected level for an index option a year out (2 for a stock), half as steep above it, and
+flatter for longer options (half as steep at 4 years). Notes with coupons or calls are simulated at the line's value at
+their barrier.</p>
+<p><b>Limits:</b> the skew line's slopes are conventions, not market data (each note's calibration moves the line's
+height, not its slope); dividend yields are approximate. The value is not a price a dealer would pay: bids are
+usually lower.</p></div></div>
 <div class="row"><div class="grow"><div class="panel"><h2>Notes paid only at maturity: the formula</h2><div class="plain">
 <pre class="mono formula">value          = discount × average payout
 average payout = Σ payout if it ends at X × probability it ends at X
@@ -1116,7 +1141,9 @@ less dividends, as wide as volatility × √years. Example: a 2-year note with a
 <tr><td>100 to 120 (the gain)</td><td class="n">31.9%</td><td class="n">$1,093</td></tr>
 <tr><td>above 120 (capped)</td><td class="n">23.3%</td><td class="n">$1,200</td></tr></tbody></table>
 <p>Average payout $1,059.53 × discount 0.9194 (3.7% + 0.5% for 2 years) = <b>$974.16</b>. The same as a bond plus
-a call at 100, less a call at 120 and a put at 85, priced with Black–Scholes.</p></div></div></div>
+a call at 100, less a call at 120 and a put at 85, priced with Black–Scholes. That's how the app does it, with each
+option at its own volatility on the skew line: the put at 85 a little higher, the call at 120 a little lower. That
+is the same as a bell curve with a fatter tail on the downside.</p></div></div></div>
 <div class="grow"><div class="panel"><h2>Notes with coupons or calls: simulation</h2><div class="plain">
 <ol><li><b>Make 20,000 paths</b> of the underlier's level on each check date, each step a random draw from the
 same bell curve.</li>
@@ -1162,11 +1189,18 @@ page shows what it adds or takes away. Memory coupons work the same way.</p></di
                            from note_valuations v join notes n using (note_id)
                            join note_daily_status s on s.note_id = v.note_id and s.run_date = v.run_date
                            where v.run_date = %s order by 1""", (d,))
+    from . import pricing
     urows = []
+    half_life, half_how = inputs.half_life
     for code, close, div in und:
         atm, src = inputs.atm_vol(code, d)
+        lr = inputs.long_run_vol(code, d, src)
+        days = pricing.VIX_DAYS if src != "recent prices" else 0
+        two = pricing.horizon_vol(atm, lr, 2.0, half_life, days) if atm is not None else None
         urows.append("<tr>" + cell(esc(code), code) + cell(num(close), close, "n") + cell(pct(atm, places=1), atm, "n")
-                     + cell(esc(src), src) + cell(pct(div, places=2), div, "n") + "</tr>")
+                     + cell(esc(src), src) + cell(pct(lr, places=1) if lr is not None else "—", lr, "n")
+                     + cell(pct(two, places=1) if two is not None else "—", two, "n")
+                     + cell(pct(div, places=2), div, "n") + "</tr>")
     banks = db.rows(conn, """select i.name, s.spread, s.anchors, s.source, s.flag
                              from issuer_spreads s join issuers i using (issuer_id) order by i.name""")
     brows = ["<tr>" + cell(esc(name), name) + cell(f"{float(sp) * 10000:,.0f}" + (f' {chip("check", "warn")}' if fl else ""), sp, "n")
@@ -1208,8 +1242,12 @@ page shows what it adds or takes away. Memory coupons work the same way.</p></di
 
     body = intro + f"""{night_picker("/pricing", d, nights)}{head}
 <div class="row"><div class="grow">
-<div class="panel"><h2>Underliers on {d}</h2><p class="note">The market's at-the-money volatility (before skew and each note's adjustment). Dividend yields: approximate, in <span class="mono">real_notes/dividend_yields.csv</span>.</p>
-{table_html(["Underlier", "Close", "Volatility", "From", "Dividend yield"], urows, numeric={1, 2, 4})}</div>
+<div class="panel"><h2>Underliers on {d}</h2><p class="note">The market's at-the-money volatility today, the long-run
+level it fades back to, and the average over the next two years as an example (each note uses its own remaining life),
+before skew and each note's adjustment. A spike fades halfway in <b>{half_life} days</b>: {esc(half_how)}. Dividend
+yields: approximate, in <span class="mono">real_notes/dividend_yields.csv</span>.</p>
+<div class="scroll">{table_html(["Underlier", "Close", "Volatility today", "From", "Long run", "Over 2 years",
+                                  "Dividend yield"], urows, numeric={1, 2, 4, 5, 6})}</div></div>
 </div><div class="grow">
 <div class="panel"><h2>Treasury curve</h2><p class="note">Par yields{f" on {curve_day}" if curve_day else ""}, from the US Treasury (<span class="mono">feeds/rates_YEAR.csv</span>).</p>
 {table_html(["Maturity", "Yield"], crows, numeric={1}) if crows else '<p class="empty">No rates on file.</p>'}</div>
@@ -1221,8 +1259,8 @@ keeps its own); a bank with none takes the median of all of them. Outside −50 
 +250 bp is marked <b>check</b> (a little below Treasuries is normal: banks fund and hedge off swap rates).</p>
 {table_html(["Bank", "Spread (bp)", "Notes used", "From", "Check"], brows, numeric={1, 2}) if brows else '<p class="empty">Not calibrated yet.</p>'}</div>
 <div class="panel"><h2>Each note</h2>
-<p class="note">On the trade date: the market's volatility for the note (with skew), and the volatility at which the
-model matches the issuer's estimated value at the bank's spread. The gap, in points, is carried forward every
+<p class="note">On the trade date: the market's at-the-money volatility over the note's life, and the at-the-money
+volatility at which the model (the whole skew line) matches the issuer's estimated value at the bank's spread. The gap, in points, is carried forward every
 night. Notes that set their bank's spread use the market's volatility as it is. <b>check</b> marks a note whose
 calibration needs a look{f" ({odd} here)" if odd else ""}; its page says why. Delta and vega: how the value per
 $1,000 moves for a 1% move in the underlier and for one volatility point.</p>

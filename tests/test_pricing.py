@@ -19,9 +19,9 @@ def flat(rate):
     return P.Curve([(0.25, rate), (30, rate)])
 
 
-def market(spot=100.0, vol=0.25, div=0.0, rate=0.04, date=D0):
+def market(spot=100.0, vol=0.25, div=0.0, rate=0.04, date=D0, skew=0.0):
     # Curve takes semi-annual par yields; this gives a continuous rate of `rate`.
-    return P.Market(date, spot, vol, div, flat(2 * (math.exp(rate / 2) - 1)))
+    return P.Market(date, spot, vol, div, flat(2 * (math.exp(rate / 2) - 1)), skew)
 
 
 def note(**terms):
@@ -194,7 +194,10 @@ class BondPlusOptions(unittest.TestCase):
         pieces, static = P.replication(n, sched, mkt, spread)
         return sum(p["value"] for p in pieces), static, pieces
 
-    def test_pieces_add_up_to_the_model_value(self):
+    def test_pieces_add_up_to_the_average_payout(self):
+        # With one volatility for every strike, the bond plus options (how notes
+        # paid at maturity are valued) equals the average payout over the final
+        # level, worked out the long way (value_integrated): two independent methods.
         for n in [note(buffer_pct=0.15, cap_pct=0.20),
                   note(buffer_pct=0.10, cap_pct=0.35, participation=1.5),
                   note(buffer_pct=0.10, downside_rate=1 / 0.9),           # payout hits zero at the bottom
@@ -210,7 +213,8 @@ class BondPlusOptions(unittest.TestCase):
             for mkt in (market(vol=0.18, div=0.012), market(spot=80, vol=0.35), market(spot=125, vol=0.25)):
                 got, static, _ = self.total(n, sched, mkt)
                 self.assertTrue(static)
-                self.assertAlmostEqual(got, P.value(n, sched, mkt, 0.004)[0], places=6, msg=str(n))
+                self.assertAlmostEqual(got, P.value_integrated(n, sched, mkt, 0.004), places=6, msg=str(n))
+                self.assertAlmostEqual(got, P.value(n, sched, mkt, 0.004)[0], places=9)
 
     def test_buffered_pieces(self):
         n = note(buffer_pct=0.15, cap_pct=0.20)
@@ -361,13 +365,80 @@ class IssuerCalibration(unittest.TestCase):
             rng_vals.append(float((c @ P._discounts(market().curve, t, 0.006)).mean()))
         self.assertLess(float(np.std(rng_vals, ddof=1)), 3 * paired)
 
-    def test_skew_raises_vol_below_the_start(self):
-        buffered = note(buffer_pct=0.15)
-        self.assertAlmostEqual(P.skewed_vol(buffered, 0.20, 100, is_index=True), 0.20 + 0.04 * 1.5)
-        self.assertAlmostEqual(P.skewed_vol(buffered, 0.20, 100, is_index=False), 0.20 + 0.02 * 1.5)
-        # Far above the start the protection is further away: more skew.
-        self.assertGreater(P.skewed_vol(buffered, 0.20, 130, True), P.skewed_vol(buffered, 0.20, 100, True))
-        self.assertEqual(P.skewed_vol(note(note_type="protected"), 0.20, 100, True), 0.20)
+    def test_skew_line(self):
+        mkt = market(spot=100, vol=0.20, rate=0.0, skew=0.03)        # forward = 100
+        self.assertAlmostEqual(mkt.vol_at(100, 1), 0.20)
+        self.assertAlmostEqual(mkt.vol_at(85, 1), 0.20 + 0.03 * 1.5)  # 1.5 tens of percent below
+        self.assertAlmostEqual(mkt.vol_at(120, 1), 0.20 - 0.03 * 0.5 * 2)   # half as steep above
+        self.assertAlmostEqual(mkt.vol_at(20, 1), mkt.vol_at(40, 1))  # flat beyond the range
+        self.assertEqual(market(vol=0.05, skew=0.03).vol_at(150, 1), P.VOL_FLOOR)
+        # Measured from the forward: with rates above dividends, today's level is below it.
+        self.assertGreater(market(spot=100, vol=0.2, rate=0.05, skew=0.03).vol_at(100, 5), 0.20)
+        # Flatter for longer options: half as steep at 4 years as at 1.
+        self.assertAlmostEqual(P.skew_slope(4, True), P.skew_slope(1, True) / 2)
+        self.assertAlmostEqual(P.skew_slope(0.01, True), P.skew_slope(0.25, True))
+        self.assertLess(P.skew_slope(1, False), P.skew_slope(1, True))
+
+    def test_simulated_notes_run_at_the_barrier(self):
+        n = note(note_type="income", coupon_rate=0.10, barrier_pct=0.7)
+        mkt = market(spot=100, vol=0.30, rate=0.0, skew=0.02)
+        self.assertAlmostEqual(P.path_vol(n, mkt, 1.0), 0.30 + 0.02 * 3)
+        self.assertEqual(P.path_vol(note(note_type="protected"), mkt, 1.0), 0.30)
+
+    def test_digitals_with_skew_match_a_tight_call_spread(self):
+        # A digital is the limit of a call spread; with the skew, each call at its own volatility.
+        mkt = market(spot=100, vol=0.22, div=0.01, skew=0.035)
+        n = digital(digital_return=0.10, barrier_pct=0.7, digital_level_pct=1.05)
+        sched = schedule_at_maturity(n)
+        pieces, _ = P.replication(n, sched, mkt, 0.0)
+        dig = next(p for p in pieces if p["kind"] == "digital call")
+        h = 1e-4
+        t = (n["maturity_date"] - D0).days / P.YEAR
+        f = math.exp((mkt.curve.rate(t) - mkt.div) * t)
+        def call(k):
+            sig, _ = P._smile(mkt.vol, mkt.skew, k / f)
+            return P._undiscounted("call", f, k, sig, t)
+        fd = (call(1.05 - h) - call(1.05 + h)) / (2 * h) * 1000 * 0.10 * mkt.curve.discount(t)
+        self.assertAlmostEqual(dig["value"], fd, places=4)
+        flat_digital = P.replication(n, sched, mkt.flat(), 0.0)[0]
+        self.assertGreater(dig["value"], next(p for p in flat_digital if p["kind"] == "digital call")["value"])
+
+    def test_skew_lowers_a_buffered_note(self):
+        # The investor sold the put at the buffer: priced higher on the skew line.
+        n = note(buffer_pct=0.15, cap_pct=0.20)
+        sched = schedule_at_maturity(n)
+        mkt = market(vol=0.20, div=0.012, skew=0.035)
+        pieces, _ = P.replication(n, sched, mkt, 0.0)
+        put = next(p for p in pieces if p["kind"] == "put")
+        self.assertGreater(put["vol"], 0.20)
+        self.assertLess(P.value(n, sched, mkt, 0.0)[0], P.value(n, sched, mkt.flat(), 0.0)[0])
+
+    def test_horizon_volatility(self):
+        # A recent-prices volatility is "now": unchanged at no time, fading to the long run.
+        self.assertAlmostEqual(P.horizon_vol(0.60, 0.40, 0.0, 30), 0.60)
+        self.assertAlmostEqual(P.horizon_vol(0.60, 0.40, 50.0, 30), 0.40, places=2)
+        mid = P.horizon_vol(0.60, 0.40, 1.5, 30)
+        self.assertTrue(0.40 < mid < 0.60)
+        # The formula: average variance = long + (now - long) x (1 - exp(-kT)) / kT.
+        k = math.log(2) / (30 / P.YEAR)
+        self.assertAlmostEqual(mid ** 2, 0.16 + (0.36 - 0.16) * (1 - math.exp(-k * 1.5)) / (k * 1.5))
+        # A 30-day index is already an average over its 30 days.
+        self.assertAlmostEqual(P.horizon_vol(0.25, 0.19, 30 / P.YEAR, 61, 30), 0.25)
+        self.assertLess(P.horizon_vol(0.25, 0.19, 2, 61, 30), 0.25)
+        self.assertGreater(P.horizon_vol(0.14, 0.19, 2, 61, 30), 0.14)       # calm now: higher later
+        self.assertEqual(P.horizon_vol(0.25, None, 2, 61, 30), 0.25)          # no long run on file
+
+    def test_half_life_is_fitted_from_the_three_month_index(self):
+        import numpy as np
+        rng = np.random.default_rng(5)
+        rows = []
+        for v1 in rng.uniform(0.11, 0.45, 400):
+            v3 = P.horizon_vol(v1, 0.20, P.VIX3M_DAYS / P.YEAR, 45, P.VIX_DAYS) + rng.normal(0, 0.002)
+            rows.append((v1, v3, 0.20))
+        h, used = P.fit_half_life(rows)
+        self.assertEqual(used, 400)
+        self.assertLess(abs(h - 45), 5)
+        self.assertEqual(P.fit_half_life(rows[:10]), (None, 0))
 
     def test_recent_weighted_vol_reacts_to_a_wild_month(self):
         import numpy as np
@@ -380,9 +451,10 @@ class IssuerCalibration(unittest.TestCase):
 
     def test_volatility_index_file(self):
         from desk.rates import FRED_VOL_SERIES, parse_fred
-        rows = parse_fred("observation_date,VIXCLS,VXNCLS,RVXCLS,VXDCLS\n2026-11-25,16.20,21.05,.,22.72\n", FRED_VOL_SERIES)
+        rows = parse_fred("observation_date,VIXCLS,VXNCLS,RVXCLS,VXDCLS,VXVCLS\n2026-11-25,16.20,21.05,.,22.72,18.40\n",
+                          FRED_VOL_SERIES)
         d = datetime.date(2026, 11, 25)
-        self.assertEqual(rows, [(d, "SPX", 0.162), (d, "NDX", 0.2105), (d, "INDU", 0.2272)])
+        self.assertEqual(rows, [(d, "SPX", 0.162), (d, "NDX", 0.2105), (d, "INDU", 0.2272), (d, "SPX_3M", 0.184)])
 
 
 if __name__ == "__main__":
@@ -391,68 +463,82 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(P.available(), "numpy isn't installed")
 class WorkedExample(unittest.TestCase):
-    """The numbers in PRICING_WALKTHROUGH.md: two real notes, each with the Treasury
-    rate for its own maturity. If this fails, the walkthrough needs updating."""
+    """The numbers in PRICING_WALKTHROUGH.md: two real notes, each with one
+    Treasury rate (its own maturity's), as the walkthrough works them out. If
+    this fails, the walkthrough needs updating."""
 
-    def test_step_1_the_banks_spread(self):
-        d = datetime.date(2026, 9, 16)
-        a = note(note_type="protected", initial_level=7551.81, trade_date=d,
+    A_DATE = datetime.date(2026, 9, 16)
+    B_DATE = datetime.date(2026, 11, 13)
+
+    def note_a(self):
+        a = note(note_type="protected", initial_level=7551.81, trade_date=self.A_DATE,
                  maturity_date=datetime.date(2032, 10, 5), cap_pct=0.6155)
-        sched = [(datetime.date(2032, 9, 30), {"maturity"})]
-        mkt = market(spot=7551.81, vol=0.1771, div=0.012, rate=0.04843, date=d)
-        self.assertAlmostEqual(P.expected_final(a, mkt, (datetime.date(2032, 9, 30) - d).days / P.YEAR),
-                               1236.87, places=2)
-        spread = P.solve_spread(a, sched, mkt, 939.00)
-        self.assertAlmostEqual(spread * 1e4, -29.45, places=2)
-        for vol, worth in ((0.1371, 944.32), (0.2171, 932.58)):
-            self.assertAlmostEqual(P.value(a, sched, mkt.bumped(vol=vol - 0.1771), spread)[0], worth, places=2)
-        anchors = [-42.01, -29.57, -29.49, -27.58, -23.93, -22.79, -18.67, 0.27]
-        self.assertAlmostEqual(statistics.median(anchors), -25.755, places=3)
+        return a, [(datetime.date(2032, 9, 30), {"maturity"})]
 
-    def test_step_2_the_notes_volatility(self):
-        d = datetime.date(2026, 11, 13)
-        b = note(note_type="trigger_growth", initial_level=7561.67, trade_date=d,
+    def note_b(self):
+        b = note(note_type="trigger_growth", initial_level=7561.67, trade_date=self.B_DATE,
                  maturity_date=datetime.date(2032, 12, 3), participation=1.45, cap_pct=0.85, barrier_pct=0.85)
-        sched = [(datetime.date(2032, 11, 30), {"maturity"})]
-        mkt = market(spot=7561.67, vol=0.253, div=0.012, rate=0.04955, date=d)
-        at = lambda sig: P.value(b, sched, mkt.bumped(vol=sig - 0.253), -0.002575)[0]
-        for vol, worth in ((0.253, 868.86), (0.18, 942.77), (0.21, 912.80), (0.195, 927.89)):
-            self.assertAlmostEqual(at(vol), worth, places=2)
-        t_obs = (datetime.date(2032, 11, 30) - d).days / P.YEAR
-        for vol, average in ((0.253, 1155.00), (0.180888, 1252.10)):
-            self.assertAlmostEqual(P.expected_final(b, mkt.bumped(vol=vol - 0.253), t_obs), average, places=2)
-        self.assertAlmostEqual(mkt.curve.discount(2212 / P.YEAR, -0.002575), 0.75225, places=5)
-        self.assertAlmostEqual(P.solve_vol(b, sched, mkt, -0.002575, 941.90) * 100, 18.0888, places=4)
+        return b, [(datetime.date(2032, 11, 30), {"maturity"})]
 
-    def test_step_3_a_night_after(self):
-        # November 30, 2026: S&P 500 7,344.73, VIX 23.81%, Treasury 4.739%; the app showed $891.47.
-        d = datetime.date(2026, 11, 30)
-        b = note(note_type="trigger_growth", initial_level=7561.67, trade_date=datetime.date(2026, 11, 13),
-                 maturity_date=datetime.date(2032, 12, 3), participation=1.45, cap_pct=0.85, barrier_pct=0.85)
-        sched = [(datetime.date(2032, 11, 30), {"maturity"})]
-        market_vol = P.skewed_vol(b, 0.2381, 7344.73, True)
-        self.assertAlmostEqual(market_vol * 100, 28.806, places=3)
-        vol = market_vol + (0.18087 - 0.253)                      # the gap from step 2, as the app stored it
-        mkt = market(spot=7344.73, vol=vol, div=0.012, rate=0.04739, date=d)
-        self.assertAlmostEqual(P.expected_final(b, mkt, 2192 / P.YEAR), 1167.23, places=2)
-        self.assertAlmostEqual(mkt.curve.discount(2195 / P.YEAR, -0.0025755), 0.76376, places=5)
-        self.assertAlmostEqual(P.value(b, sched, mkt, -0.0025755)[0], 891.48, places=2)
+    def test_step_1_volatility_over_the_life(self):
+        self.assertAlmostEqual(P.fade(30 / P.YEAR, 81), 0.8820, places=4)
+        self.assertAlmostEqual(P.fade(2206 / P.YEAR, 81), 0.0530, places=4)
+        self.assertAlmostEqual(P.horizon_vol(0.1771, 0.1998, 2206 / P.YEAR, 81, 30), 0.19851, places=5)
 
-    def test_checking_the_chances(self):
-        from statistics import NormalDist
-        z = NormalDist().cdf
-        m, s = (0.04843 - 0.012 - 0.1771 ** 2 / 2) * (2206 / P.YEAR), 0.1771 * math.sqrt(2206 / P.YEAR)
-        self.assertAlmostEqual(z((0 - m) / s), 0.3867, places=4)
-        self.assertAlmostEqual(z((math.log(1.6155) - m) / s), 0.7921, places=4)
-        zone = math.exp(m + s * s / 2) * (z((math.log(1.6155) - m) / s - s) - z((0 - m) / s - s))
-        self.assertAlmostEqual(1000 * zone, 514.30, places=2)
-
-    def test_the_centre_and_width(self):
+    def test_steps_2_to_4_the_banks_spread(self):
+        a, sched = self.note_a()
         t = 2206 / P.YEAR
-        self.assertAlmostEqual(math.exp((0.04843 - 0.012) * t), 1.2463, places=4)
-        self.assertAlmostEqual(7551.81 * math.exp((0.04843 - 0.012) * t), 9411.8, places=1)
-        s = 0.1771 * math.sqrt(t)
-        self.assertAlmostEqual(s, 0.435, places=3)
-        m = (0.04843 - 0.012 - 0.1771 ** 2 / 2) * t
-        self.assertEqual([round(7551.81 * math.exp(m + k * s)) for k in (-1, 1, -2, 2)], [5539, 13231, 3584, 20449])
-        self.assertEqual(round(7551.81 * math.exp(m)), 8561)
+        self.assertAlmostEqual(P.skew_slope(t, True), 0.014237, places=6)
+        mkt = market(spot=7551.81, vol=P.horizon_vol(0.1771, 0.1998, t, 81, 30), div=0.012, rate=0.04843,
+                     date=self.A_DATE, skew=P.skew_slope(t, True))
+        self.assertAlmostEqual(mkt.forward(t) / 7551.81, 1.2463, places=4)
+        pieces, _ = P.replication(a, sched, mkt, 0.0)
+        self.assertEqual([round(p["vol"] or 0, 4) for p in pieces], [0, 0.2266, 0.1774])
+        self.assertEqual([round(p["value"], 2) for p in pieces], [745.75, 289.38, -77.51])
+        spread = P.solve_spread(a, sched, mkt, 939.00)
+        self.assertAlmostEqual(spread * 1e4, 32.4, places=1)
+        self.assertEqual([round(p["value"], 2) for p in P.replication(a, sched, mkt, spread)[0]],
+                         [731.25, 283.75, -76.0])
+        for bump, worth in ((-0.04, 942.60), (0.0, 939.00), (0.04, 933.41)):
+            self.assertAlmostEqual(P.value(a, sched, mkt.bumped(vol=bump), spread)[0], worth, places=2)
+
+    def market_b(self):
+        t = 2209 / P.YEAR
+        return market(spot=7561.67, vol=P.horizon_vol(0.1930, 0.2001, t, 81, 30), div=0.012, rate=0.04955,
+                      date=self.B_DATE, skew=P.skew_slope(t, True))
+
+    def test_step_5_the_notes_volatility(self):
+        b, sched = self.note_b()
+        mkt = self.market_b()
+        self.assertAlmostEqual(mkt.vol, 0.19968, places=5)
+        pieces, _ = P.replication(b, sched, mkt, 0.00386)
+        self.assertEqual([round(p["value"], 2) for p in pieces], [723.48, 416.2, -123.52, -68.98, -30.02])
+        self.assertAlmostEqual(sum(p["value"] for p in pieces), 917.17, places=2)
+        at = lambda sig: P.value(b, sched, mkt.bumped(vol=sig - mkt.vol), 0.00386)[0]
+        for vol, worth in ((0.02, 992.00), (0.10, 993.30), (0.17, 943.86), (0.18, 935.07), (0.175, 939.50),
+                           (0.17234375, 941.82)):
+            self.assertAlmostEqual(at(vol), worth, places=2)
+        level = P.solve_vol(b, sched, mkt, 0.00386, 941.90)
+        self.assertAlmostEqual(level * 100, 17.2257, places=4)
+        self.assertAlmostEqual((level - mkt.vol) * 100, -2.742, places=3)
+
+    def test_step_6_a_night_after(self):
+        b, sched = self.note_b()
+        mkt_b = self.market_b()
+        gap = P.solve_vol(b, sched, mkt_b, 0.00386, 941.90) - mkt_b.vol
+        d = datetime.date(2026, 11, 30)
+        t = 2192 / P.YEAR
+        life = P.horizon_vol(0.2196, 0.2007, t, 81, 30)
+        self.assertAlmostEqual(life, 0.20189, places=5)
+        mkt = market(spot=7344.73, vol=life + gap, div=0.012, rate=0.04739, date=d, skew=P.skew_slope(t, True))
+        self.assertAlmostEqual(P.value(b, sched, mkt, 0.00386)[0], 923.50, places=2)
+
+    def test_the_digital_put_on_the_skew_line(self):
+        from statistics import NormalDist
+        f, k, v, t = 1.25515, 0.85, 0.245605, 2209 / P.YEAR
+        d1 = (math.log(f / k) + v * v * t / 2) / (v * math.sqrt(t))
+        d2 = d1 - v * math.sqrt(t)
+        self.assertAlmostEqual(NormalDist().cdf(-d2), 0.3658, places=4)
+        slope = -P.skew_slope(t, True) * 10 / f
+        phi = math.exp(-d1 * d1 / 2) / math.sqrt(2 * math.pi)
+        self.assertAlmostEqual(NormalDist().cdf(-d2) + f * phi * math.sqrt(t) * slope, 0.2766, places=4)

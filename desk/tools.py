@@ -204,6 +204,9 @@ def get_note(conn, cusip, date=None):
                    v.delta_1pct as change_per_1pct_move_per_1000, v.vega_1pt as change_per_vol_point_per_1000,
                    round(v.vol * 100, 1) as volatility_used_pct, round(v.market_vol * 100, 1) as market_volatility_pct,
                    round(c.vol_offset * 100, 1) as issuer_vol_gap_points,
+                   round(v.short_vol * 100, 1) as market_volatility_today_pct,
+                   round(v.long_vol * 100, 1) as long_run_volatility_pct,
+                   round(v.skew * 100, 2) as skew_points_per_10pct_below,
                    round(v.div_yield * 100, 2) as dividend_yield_pct,
                    round(v.rate * 100, 3) as treasury_rate_pct, round(v.spread * 10000) as spread_bp,
                    v.method, c.estimated_value as issuer_estimated_value_at_issue,
@@ -217,8 +220,10 @@ def get_note(conn, cusip, date=None):
             model["what_it_is"] = ("Model value: expected payout under standard option-pricing assumptions, "
                                    "discounted at the issuer's rate. Calibrated to the issuer's estimated value on "
                                    "the trade date: one spread per bank (from its protected notes, or the "
-                                   "protected notes' median), and each other note's volatility = the market's + the gap the issuer "
-                                   "used. Not a dealer bid.")
+                                   "protected notes' median), and each other note's at-the-money volatility = the market's "
+                                   "+ the gap the issuer used. The market's is today's fading to its long-run level over "
+                                   "the note's remaining life; each option in the note has its own strike's volatility "
+                                   "on a skew line. Not a dealer bid.")
     return {"night": d.isoformat(), "terms": terms,
             "status": status[0] if status else None, "model_value": model,
             "next_checks": upcoming, "flags": events, "holdings": holdings}

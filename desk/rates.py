@@ -36,7 +36,9 @@ RATE_COLUMNS = ["rate_date", "tenor_years", "yield"]
 
 # The option market's own volatility for the four indexes (Cboe's VIX, VXN,
 # RVX and VXD: 30-day, at the money), daily on FRED.
-FRED_VOL_SERIES = {"VIXCLS": "SPX", "VXNCLS": "NDX", "RVXCLS": "RTY", "VXDCLS": "INDU"}
+# The 30-day volatility indexes for the four indexes, plus the S&P 500's
+# 3-month one (VIX3M, FRED's VXVCLS), which sets how fast volatility fades.
+FRED_VOL_SERIES = {"VIXCLS": "SPX", "VXNCLS": "NDX", "RVXCLS": "RTY", "VXDCLS": "INDU", "VXVCLS": "SPX_3M"}
 FRED_VOL_URL = os.environ.get(
     "NOTES_DESK_VOLS_URL",
     "https://fred.stlouisfed.org/graph/fredgraph.csv?id=" + ",".join(FRED_VOL_SERIES)
@@ -139,7 +141,7 @@ def fetch_rates(years, quiet=False):
 
 
 def fetch_vols(years, quiet=False):
-    """VIX, VXN, RVX and VXD for each year into feeds/vols_YEAR.csv (replacing it)."""
+    """VIX, VXN, RVX, VXD and VIX3M for each year into feeds/vols_YEAR.csv (replacing it)."""
     for year in years:
         try:
             rows = parse_fred(_get(FRED_VOL_URL.format(year=year)), FRED_VOL_SERIES)
@@ -152,7 +154,7 @@ def fetch_vols(years, quiet=False):
         path = FEEDS_DIR / f"vols_{year}.csv"
         csvfiles.write_rows(path, VOL_COLUMNS, [[d, c, v] for d, c, v in rows])
         if not quiet:
-            print(f"{path.name}: {len({d for d, _, _ in rows})} days of VIX/VXN/RVX/VXD (latest {rows[-1][0]})")
+            print(f"{path.name}: {len({d for d, _, _ in rows})} days of VIX/VXN/RVX/VXD/VIX3M (latest {rows[-1][0]})")
 
 
 def read_vol_file(path):

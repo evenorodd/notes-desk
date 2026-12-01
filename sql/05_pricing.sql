@@ -70,3 +70,23 @@ alter table note_calibrations add column if not exists market_vol   numeric;
 alter table note_calibrations add column if not exists vol_offset   numeric;
 alter table note_calibrations add column if not exists flag         text;
 alter table note_valuations   add column if not exists market_vol   numeric;
+
+-- Since the horizon-volatility model: the market's volatility today (VIX or
+-- recent prices), the long-run level it fades back to, and the skew line's
+-- slope (volatility per 10% of moneyness). market_vol is then the average
+-- over the note's remaining life.
+alter table note_calibrations add column if not exists short_vol    numeric;
+alter table note_calibrations add column if not exists long_vol     numeric;
+alter table note_calibrations add column if not exists skew         numeric;
+alter table note_valuations   add column if not exists short_vol    numeric;
+alter table note_valuations   add column if not exists long_vol     numeric;
+alter table note_valuations   add column if not exists skew         numeric;
+
+-- How fast volatility fades back to its long-run level: fitted to the VIX
+-- against the VIX3M at each pricing run (one row).
+create table if not exists vol_fade (
+    id             int primary key default 1 check (id = 1),
+    half_life_days int  not null,
+    source         text not null,
+    fitted_at      timestamptz not null default now()
+);
