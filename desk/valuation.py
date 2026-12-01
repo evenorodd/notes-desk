@@ -17,7 +17,7 @@ Calibration, in two steps (README.md, "Model values"):
 Inputs, all plain files you can check:
   feeds/rates_YEAR.csv              Treasury par yields (fetch-rates)
   feeds/history_YEAR.csv            closes before the book starts (fetch-history), for volatility
-  feeds/vols_YEAR.csv               VIX, VXN and RVX: the market's volatility for SPX, NDX, RTY (fetch-vols)
+  feeds/vols_YEAR.csv               VIX, VXN, RVX and VXD: the market's volatility for SPX, NDX, RTY, INDU (fetch-vols)
   real_notes/dividend_yields.csv    expected dividend yield per underlier (approximate)
   real_notes/estimated_values.csv   each issuer's estimated value on the trade date, from its filing
 """
@@ -37,7 +37,7 @@ RATES_STALE_DAYS = 10        # use the latest Treasury curve within this many da
 # with no bank spread (the insurance covers up to $250,000 per depositor).
 INSURED_SPREAD = 0.0
 MODEL = "issuer spread (protected notes) + implied vol"
-INDEXES = {"SPX", "NDX", "RTY"}
+INDEXES = {"SPX", "NDX", "RTY", "INDU"}
 # A bank spread outside this range isn't believable. A little below Treasuries
 # is normal: banks fund and hedge off swap rates, which sit below them.
 SPREAD_BAND = (-0.005, 0.025)
@@ -149,7 +149,7 @@ class Inputs:
 
     def atm_vol(self, code, d):
         """The market's at-the-money volatility for an underlier on date d, and
-        where it came from: the volatility index (VIX, VXN, RVX) for the three
+        where it came from: the volatility index (VIX, VXN, RVX, VXD) for the four
         indexes when there's one within a week, otherwise the recent-weighted
         volatility of its own prices."""
         import bisect
@@ -157,7 +157,7 @@ class Inputs:
             s = self.index_vols.get(code, [])
             i = bisect.bisect_right(s, (d, float("inf"))) - 1
             if i >= 0 and (d - s[i][0]).days <= 7:
-                return s[i][1], {"SPX": "VIX", "NDX": "VXN", "RTY": "RVX"}[code]
+                return s[i][1], {"SPX": "VIX", "NDX": "VXN", "RTY": "RVX", "INDU": "VXD"}[code]
         v = pricing.ewma_vol(self.closes_upto(code, d))
         return v, "recent prices"
 
@@ -437,7 +437,7 @@ def setup_inputs(history_year=None):
     years = list(range(year, market_today().year + 1))
     print(f"\n2. Treasury rates for {', '.join(map(str, years))} ...", flush=True)
     fetch_rates(years)
-    print(f"\n3. Volatility indexes (VIX, VXN, RVX) for {', '.join(map(str, years))} ...", flush=True)
+    print(f"\n3. Volatility indexes (VIX, VXN, RVX, VXD) for {', '.join(map(str, years))} ...", flush=True)
     fetch_vols(years)
     print("\n4. Model values for every night that has run ...", flush=True)
     price_command(all_nights=True)

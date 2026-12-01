@@ -1097,8 +1097,8 @@ and is solved for the <b>volatility</b> that matches its estimated value: what t
 to the market's volatility that day is kept and added to the market's volatility every night after.</p>
 <p><b>Worked through with real notes:</b> PRICING_WALKTHROUGH.md in the project folder prices two
 Morgan Stanley notes step by step, from the day each was sold to a night's price, with every number explained.</p>
-<p><b>Market volatility:</b> VIX, VXN and RVX (the option market's own, from Cboe via FRED) for the S&amp;P 500,
-Nasdaq-100 and Russell 2000; for single stocks, their own recent prices, with recent weeks weighted most. Plus a
+<p><b>Market volatility:</b> VIX, VXN, RVX and VXD (the option market's own, from Cboe via FRED) for the S&amp;P 500,
+Nasdaq-100, Russell 2000 and Dow; for single stocks, their own recent prices, with recent weeks weighted most. Plus a
 fixed allowance for skew: protection far below today's level costs more volatility (4 points per 10% below for
 indexes, 2 for stocks).</p>
 <p><b>Limits:</b> one volatility per note, where an issuer uses a full surface; the skew allowance is a fixed

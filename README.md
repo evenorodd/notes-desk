@@ -4,7 +4,7 @@ A working example of a nightly monitoring system for a book of structured
 notes: a Python app on one PostgreSQL database, with a report and a website
 that show which notes need attention.
 
-It tracks **88 real notes** whose terms come from SEC-filed pricing
+It tracks **98 real notes** whose terms come from SEC-filed pricing
 supplements (424B2), valued every night against real closing prices, with a
 **model value** for each note calibrated to its issuer's own estimate.
 
@@ -28,7 +28,7 @@ The easiest way to run it: nothing to install but Docker.
 3. Open **http://localhost:8000**.
 
 The first start takes a few minutes: it downloads PostgreSQL and Python,
-builds the database, loads the 88 notes, and runs and prices every night from
+builds the database, loads the 98 notes, and runs and prices every night from
 the price files in `feeds/`. Later starts take seconds.
 
 | To | Run |
@@ -165,10 +165,10 @@ python3 notes_desk.py nightly 2026-11-23          # load the prices, run the job
 python3 notes_desk.py nightly --fetch             # fetch today's closes and run, in one step
 python3 notes_desk.py catch-up                    # run every night missed since the last run (for schedules)
 python3 notes_desk.py backfill 2026-01-01         # download history and replay every night since then
-python3 notes_desk.py pricing-setup               # once: earlier prices, rates and VIX/VXN/RVX, then price every night
+python3 notes_desk.py pricing-setup               # once: earlier prices, rates and VIX/VXN/RVX/VXD, then price every night
 python3 notes_desk.py price --all                 # reprice every night (each run prices itself normally)
 python3 notes_desk.py fetch-rates 2026            # Treasury yields into feeds/rates_2026.csv
-python3 notes_desk.py fetch-vols 2026             # VIX, VXN and RVX into feeds/vols_2026.csv
+python3 notes_desk.py fetch-vols 2026             # VIX, VXN, RVX and VXD into feeds/vols_2026.csv
 python3 notes_desk.py fetch-history 2025          # a year of closes into feeds/history_2025.csv
 python3 notes_desk.py add-notes new_notes.csv     # add notes, building their check dates
 python3 notes_desk.py serve                       # the website, at http://localhost:8000
@@ -191,7 +191,7 @@ SEC filings; prices are from public sources and may contain errors.*
 | Buffered growth | 50 | S&P 500, Nasdaq-100, Russell 2000 |
 | Leveraged, no protection (a 0% buffer: the full loss below the start) | 2 | S&P 500 |
 | Income (contingent coupon, autocallable) | 16 | Nasdaq-100, AAPL, AMZN, COIN, DELL, GNRC, HPE, LRCX, MSFT, MU, NVDA, PLTR, SPOT |
-| Principal protected | 11 | S&P 500, Nasdaq-100 |
+| Principal protected | 21 | S&P 500, Nasdaq-100, Russell 2000, Dow Jones Industrial Average |
 | Market-linked CD (principal-protected, FDIC-insured) | 1 | S&P 500 |
 | Trigger growth (protected down to a barrier) | 3 | S&P 500, Russell 2000 |
 | Dual directional (a fall paid as a gain) | 3 | S&P 500 |
@@ -254,7 +254,7 @@ The database does the financial work; Python handles files, scheduling and repor
 | `desk/fetch.py` | `fetch-prices`: gets closes (and any stock splits) from Yahoo Finance's daily price feed |
 | `desk/pricing.py` | The pricing maths: payout rules, exact integration, Monte Carlo, calibration |
 | `desk/valuation.py` | `price` and `pricing-setup`: gathers the inputs, calibrates each note, stores the values |
-| `desk/rates.py` | `fetch-rates`, `fetch-vols` and `fetch-history`: Treasury yields, VIX/VXN/RVX, a year of earlier closes |
+| `desk/rates.py` | `fetch-rates`, `fetch-vols` and `fetch-history`: Treasury yields, VIX/VXN/RVX/VXD, a year of earlier closes |
 | `desk/web.py` | `serve` and `export`: the website (dashboard, notes, one page per note, pricing, runs) |
 | `desk/tools.py`, `desk/mcp_server.py` | `mcp`: the AI assistant's tools, and the server that offers them |
 | `desk/report.py` | The morning report and the every-note CSV |
@@ -407,9 +407,12 @@ what it got:
 
 - **With no date** it uses the latest trading day that has closes.
 - **Indices use Yahoo's symbols:** SPX is `^GSPC`, NDX is `^NDX`, RTY is
-  `^RUT` (the index, not the futures). Stocks use their ticker. If you add
-  notes on another index, add its Yahoo symbol to `YAHOO_SYMBOLS` at the top of
-  `desk/fetch.py`.
+  `^RUT` (the index, not the futures), INDU (the Dow) is `^DJI`. Stocks use
+  their ticker. If you add notes on another index, add its Yahoo symbol to
+  `YAHOO_SYMBOLS` at the top of `desk/fetch.py`, and, if Cboe publishes a
+  volatility index for it on FRED, add that to `FRED_VOL_SERIES` in
+  `desk/rates.py` and the index to `INDEXES` in `desk/valuation.py` (otherwise
+  its volatility comes from its recent prices, like a stock's).
 - **Anything it can't get is left blank** and listed, so you can type it in.
   The nightly run refuses a blank price, so nothing is guessed.
 - **On a weekend or holiday** it stops with "No closes for <date>".
@@ -455,7 +458,7 @@ Percentages are decimals: `0.2019` means 20.19%.
 | `cusip` | The note's 9-character ID from its SEC filing |
 | `issuer` | The bank that issued it and owes the money |
 | `note_type` | `income` (contingent coupon), `buffered`, `trigger_growth`, `protected`, `dual_directional` or `digital` |
-| `underlier` | What the note is linked to: SPX, NDX, RTY or a stock such as AAPL |
+| `underlier` | What the note is linked to: SPX, NDX, RTY, INDU (the Dow) or a stock such as AAPL |
 | `trade_date` | The day the note was priced and its starting level was set |
 | `maturity_date` | The day it pays back (a few days after the final valuation date) |
 | `initial_level` | The starting level from the filing; every percentage below is measured from it |
@@ -906,8 +909,12 @@ it (`calibrate` in `desk/valuation.py`):
    issues another protected note its spread can shift, and its other notes are
    recalibrated at the new one. Market-linked CDs don't count: they're insured
    deposits, discounted at the Treasury rate. A bank with no protected notes takes the median
-   across all of them (in this book only Morgan Stanley and Goldman issue
-   them). A spread outside −50 to +250 bp is marked **check** on the Pricing
+   across all of them. In this book Morgan Stanley (8), TD (4), Goldman (4),
+   Scotiabank (2), JPMorgan (1), Barclays (1) and RBC (1) have protected notes
+   and so their own spreads; BofA and UBS take the median, because their
+   recent protected notes are all on several indexes at once ("worst-of"). A bank with a single protected note gets
+   that note's spread, so the more of its protected notes are added, the
+   steadier its spread. A spread outside −50 to +250 bp is marked **check** on the Pricing
    page. (A little below Treasuries is normal: banks fund and hedge off swap
    rates, which sit below them.)
 2. **Each other note's volatility:** with its bank's spread fixed, the note is
@@ -932,7 +939,8 @@ like bank credit, and volatilities you can compare with the market's.
 **The market's volatility** for a note, on any date:
 
 - **Indexes:** the option market's own, at the money: VIX for the S&P 500, VXN
-  for the Nasdaq-100, RVX for the Russell 2000 (Cboe, from FRED).
+  for the Nasdaq-100, RVX for the Russell 2000, VXD for the Dow (Cboe, from
+  FRED).
 - **Single stocks:** their own daily moves over the past year, with recent
   weeks weighted most (an exponentially weighted average; a weight of 0.97 on
   the day before, so about a month's half-life), so a calm year followed by a
@@ -952,7 +960,7 @@ marked **check**, with the reason on its page.
 |---|---|---|
 | `feeds/rates_YEAR.csv` | Treasury par yields, every maturity, every day | US Treasury (FRED as a fallback): `fetch-rates` |
 | `feeds/history_YEAR.csv` | A year of closes before the book starts, for volatility on early trade dates | Yahoo: `fetch-history` |
-| `feeds/vols_YEAR.csv` | VIX, VXN and RVX, every day | FRED: `fetch-vols` |
+| `feeds/vols_YEAR.csv` | VIX, VXN, RVX and VXD, every day | FRED: `fetch-vols` |
 | `real_notes/dividend_yields.csv` | Expected dividend yield per underlier | Approximate; edit as needed |
 | `real_notes/estimated_values.csv` | The issuer's estimated value on each trade date | Each note's 424B2 filing |
 
@@ -985,6 +993,8 @@ latest night) or `price --all`.
 - 46661PYC5's estimated value is the midpoint of the range in its preliminary
   filing ($976.30 to $986.30); the final filing would have the exact figure.
 - A model value is not a price anyone will pay: a dealer's bid is usually lower.
+- Barclays' 06749E748 pays on the average of five closes (November 20–27,
+  2029); it's valued as if on the middle one, November 23.
 - One note, 06749LZG4, has no estimated value: its `source_url` points to a
   filing for a different CUSIP. It uses the market's volatility until fixed.
 

@@ -182,7 +182,7 @@ def refresh_treasury_rates(run_date):
     try:
         fetch_vols([run_date.year], quiet=True)
     except DeskError as e:
-        log(run_date, f"couldn't update VIX/VXN/RVX ({e}); pricing uses the latest on file, or recent prices")
+        log(run_date, f"couldn't update VIX/VXN/RVX/VXD ({e}); pricing uses the latest on file, or recent prices")
 
 
 def price_template(run_date, force=False):

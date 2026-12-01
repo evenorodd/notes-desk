@@ -70,7 +70,7 @@ def main(argv=None):
     s.add_argument("--all", action="store_true", help="every night that has run")
     s = sub.add_parser("fetch-rates", help="download Treasury yields into feeds/rates_YEAR.csv")
     s.add_argument("years", nargs="+", type=int)
-    s = sub.add_parser("fetch-vols", help="download VIX, VXN and RVX into feeds/vols_YEAR.csv (index volatility)")
+    s = sub.add_parser("fetch-vols", help="download VIX, VXN, RVX and VXD into feeds/vols_YEAR.csv (index volatility)")
     s.add_argument("years", nargs="+", type=int)
     s = sub.add_parser("fetch-history", help="download a year of closes into feeds/history_YEAR.csv (for volatility)")
     s.add_argument("year", type=int)

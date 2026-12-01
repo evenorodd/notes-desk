@@ -38,8 +38,8 @@ PRICING_WALKTHROUGH.md prices two real notes step by step, in plain language.
 
 | Folder / file | What's in it | Do you edit it? |
 |---|---|---|
-| `real_notes/` | The 88 notes' terms from SEC filings (`notes.csv`), their check dates (`observation_dates.csv`), a template for adding notes, and two pricing inputs: each issuer's estimated value (`estimated_values.csv`) and dividend yields (`dividend_yields.csv`) | Notes only through `add-notes`; the pricing inputs by hand |
-| `feeds/` | One price file per trading day since January 2, 2026 (`closes_DATE.csv`), the record of what was loaded; plus pricing inputs: Treasury rates (`rates_YEAR.csv`), VIX/VXN/RVX (`vols_YEAR.csv`), 2025's closes (`history_2025.csv`), and any stock splits (`splits.csv`) | Only to fix a bad price, or to mark a split handled |
+| `real_notes/` | The 98 notes' terms from SEC filings (`notes.csv`), their check dates (`observation_dates.csv`), a template for adding notes, and two pricing inputs: each issuer's estimated value (`estimated_values.csv`) and dividend yields (`dividend_yields.csv`) | Notes only through `add-notes`; the pricing inputs by hand |
+| `feeds/` | One price file per trading day since January 2, 2026 (`closes_DATE.csv`), the record of what was loaded; plus pricing inputs: Treasury rates (`rates_YEAR.csv`), VIX/VXN/RVX/VXD (`vols_YEAR.csv`), 2025's closes (`history_2025.csv`), and any stock splits (`splits.csv`) | Only to fix a bad price, or to mark a split handled |
 | `reports/` | The output: the morning report and the every-note CSV for each night | No, you read these |
 | `export/` | A shareable copy of the website for one night (made by `export`) | No |
 | `desk/` | The Python code, one file per command (`tools.py` and `mcp_server.py` are the AI assistant's tools) | No |
@@ -58,7 +58,7 @@ PRICING_WALKTHROUGH.md prices two real notes step by step, in plain language.
 | `backfill START` | Downloads history and replays every night since START (e.g. `2026-01-01`), then checks each note's starting level against the close on its trade date. With `--no-download` it reruns every night from the files already in `feeds/` (after an update, or after `setup`). |
 | `fetch-prices` / `price-template` | Get a night's prices on their own (downloaded, or a blank file to type in). |
 | `add-notes FILE` | When new notes are bought. |
-| `pricing-setup` | Once: downloads a year of earlier prices, the Treasury rates and VIX/VXN/RVX, then calibrates and prices every night. After that, each nightly run prices itself. |
+| `pricing-setup` | Once: downloads a year of earlier prices, the Treasury rates and VIX/VXN/RVX/VXD, then calibrates and prices every night. After that, each nightly run prices itself. |
 | `price DATE` / `price --all` | Reprices one night or all of them (normally done by nightly). |
 | `fetch-rates` / `fetch-vols` / `fetch-history` | Download one pricing input on its own (normally done by `pricing-setup` and each night). |
 | `serve` | Opens the notes desk in your web browser at http://localhost:8000: dashboard, every note, one page per note, run history. |
@@ -72,7 +72,7 @@ Run `python3 notes_desk.py COMMAND -h` to see a command's options (for example,
 ## The tables, in five groups
 
 **1. Reference: who and what (rarely changes)**
-- `indices`: the 15 underliers (SPX, NDX, AAPL…)
+- `indices`: the 16 underliers (SPX, NDX, RTY, the Dow, AAPL…)
 - `issuers`: the banks (JPMorgan, Goldman…)
 - `advisors` and `accounts`: who owns the notes (one example advisor and household for now)
 
@@ -95,7 +95,7 @@ Run `python3 notes_desk.py COMMAND -h` to see a command's options (for example,
 - `treasury_rates`: Treasury yields by maturity, each day
 - `issuer_spreads`: each bank's spread over Treasuries, from its principal-protected notes
 - `note_calibrations`: each note's spread and issuer-implied volatility, solved on its trade date to match the issuer's estimated value
-- `index_vols`: VIX, VXN and RVX, each day
+- `index_vols`: VIX, VXN, RVX and VXD, each day
 - `note_valuations`: each note's model value each night, with how it moves per 1% and per volatility point
 - `pricing_input_files`: which rate, volatility and history files have been loaded
 
@@ -113,8 +113,8 @@ into its payout, so its value is:
 > bank's risk**
 
 1. **Imagine the possible futures.** How widely the underlier could move
-   depends on its volatility: the option market's (VIX, VXN, RVX) for the
-   three indexes, recent prices for single stocks.
+   depends on its volatility: the option market's (VIX, VXN, RVX, VXD) for the
+   four indexes, recent prices for single stocks.
 2. **Apply the note's own rules** to each future: coupons, calls, buffer,
    barrier, cap.
 3. **Average, then discount.** A dollar later is worth less than a dollar now.
@@ -129,7 +129,7 @@ into its payout, so its value is:
 | Note type | Notes | Method | More volatility... |
 |---|---|---|---|
 | Buffered (2 with no buffer) | 50 | Exact formula: only the final price matters, so it's payout × probability, summed over every final price (the same answer as a bond plus calls and puts priced with Black–Scholes) | lowers the value |
-| Principal-protected (1 a market-linked CD) | 12 | Exact formula: a bond plus a call (an insured deposit, for the CD) | raises the value |
+| Principal-protected (1 a market-linked CD) | 22 | Exact formula: a bond plus a call (an insured deposit, for the CD) | raises the value |
 | Income (coupons, calls) | 16 | Simulation: 20,000 possible paths, the rules applied on every check date, then averaged | lowers it, strongly |
 | Dual directional | 3 | Exact formula | lowers the value |
 | Trigger growth | 3 | Exact formula; simulation for the 2 with a call | lowers the value |
@@ -141,7 +141,7 @@ volatility point, and its page shows it as a bond plus options (README.md,
 "Each note as a bond plus options"). PRICING_WALKTHROUGH.md works two real notes through from
 start to finish. The website's **Pricing** page shows every input.
 
-The market's volatility comes from VIX, VXN and RVX for the three indexes, and
+The market's volatility comes from VIX, VXN, RVX and VXD for the four indexes, and
 from recent prices (recent weeks weighted most) for single stocks, plus an
 allowance for skew at the note's barrier or buffer.
 

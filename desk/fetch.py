@@ -28,6 +28,7 @@ YAHOO_SYMBOLS = {
     "SPX": "^GSPC",   # S&P 500
     "NDX": "^NDX",    # Nasdaq-100
     "RTY": "^RUT",    # Russell 2000 (the index, not the futures)
+    "INDU": "^DJI",   # Dow Jones Industrial Average
 }
 
 URL = os.environ.get("NOTES_DESK_PRICE_URL",

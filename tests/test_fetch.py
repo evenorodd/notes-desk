@@ -75,6 +75,7 @@ class ParseChart(unittest.TestCase):
     def test_symbols(self):
         self.assertEqual(yahoo_symbol("SPX"), "^GSPC")
         self.assertEqual(yahoo_symbol("RTY"), "^RUT")
+        self.assertEqual(yahoo_symbol("INDU"), "^DJI")
         self.assertEqual(yahoo_symbol("AAPL"), "AAPL")
         self.assertEqual(yahoo_symbol("BRK.B"), "BRK-B")
 

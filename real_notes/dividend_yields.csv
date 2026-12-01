@@ -2,6 +2,7 @@ index_code,dividend_yield,note
 SPX,0.012,"approximate trailing yield; edit as needed"
 NDX,0.007,approximate
 RTY,0.013,approximate
+INDU,0.016,approximate
 AAPL,0.004,approximate
 AMZN,0,pays no dividend
 COIN,0,pays no dividend

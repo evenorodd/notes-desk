@@ -380,8 +380,9 @@ class IssuerCalibration(unittest.TestCase):
 
     def test_volatility_index_file(self):
         from desk.rates import FRED_VOL_SERIES, parse_fred
-        rows = parse_fred("observation_date,VIXCLS,VXNCLS,RVXCLS\n2026-11-27,16.20,21.05,.\n", FRED_VOL_SERIES)
-        self.assertEqual(rows, [(datetime.date(2026, 11, 27), "SPX", 0.162), (datetime.date(2026, 11, 27), "NDX", 0.2105)])
+        rows = parse_fred("observation_date,VIXCLS,VXNCLS,RVXCLS,VXDCLS\n2026-11-25,16.20,21.05,.,22.72\n", FRED_VOL_SERIES)
+        d = datetime.date(2026, 11, 25)
+        self.assertEqual(rows, [(d, "SPX", 0.162), (d, "NDX", 0.2105), (d, "INDU", 0.2272)])
 
 
 if __name__ == "__main__":

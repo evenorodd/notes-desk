@@ -45,7 +45,7 @@ create table if not exists note_valuations (
     primary key (run_date, note_id)
 );
 
--- Volatility indexes (VIX, VXN, RVX) from feeds/vols_YEAR.csv (fetch-vols).
+-- Volatility indexes (VIX, VXN, RVX, VXD) from feeds/vols_YEAR.csv (fetch-vols).
 create table if not exists index_vols (
     vol_date   date    not null,
     index_code text    not null,
