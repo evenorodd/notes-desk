@@ -6,6 +6,7 @@ model value for every note, calibrated to each issuer's own estimate, comes
 with it.
 README.md has the full step-by-step guide, including getting and updating the
 code from GitHub on Windows, Mac and Linux.
+PRICING_WALKTHROUGH.md prices two real notes step by step, in plain language.
 
 ## How it works
 
@@ -137,7 +138,8 @@ into its payout, so its value is:
 
 Each note also gets how its value moves per 1% move in the underlier and per
 volatility point, and its page shows it as a bond plus options (README.md,
-"Each note as a bond plus options"). The website's **Pricing** page shows every input.
+"Each note as a bond plus options"). PRICING_WALKTHROUGH.md works two real notes through from
+start to finish. The website's **Pricing** page shows every input.
 
 The market's volatility comes from VIX, VXN and RVX for the three indexes, and
 from recent prices (recent weeks weighted most) for single stocks, plus an

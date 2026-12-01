@@ -390,9 +390,8 @@ if __name__ == "__main__":
 
 @unittest.skipUnless(P.available(), "numpy isn't installed")
 class WorkedExample(unittest.TestCase):
-    """The calibration example in README.md ("Worked example: Morgan Stanley")
-    and on the Pricing page: two real notes, each with the Treasury rate for its
-    own maturity. If this fails, the numbers in both need updating."""
+    """The numbers in PRICING_WALKTHROUGH.md: two real notes, each with the Treasury
+    rate for its own maturity. If this fails, the walkthrough needs updating."""
 
     def test_step_1_the_banks_spread(self):
         d = datetime.date(2026, 9, 16)
@@ -446,3 +445,13 @@ class WorkedExample(unittest.TestCase):
         self.assertAlmostEqual(z((math.log(1.6155) - m) / s), 0.7921, places=4)
         zone = math.exp(m + s * s / 2) * (z((math.log(1.6155) - m) / s - s) - z((0 - m) / s - s))
         self.assertAlmostEqual(1000 * zone, 514.30, places=2)
+
+    def test_the_centre_and_width(self):
+        t = 2206 / P.YEAR
+        self.assertAlmostEqual(math.exp((0.04843 - 0.012) * t), 1.2463, places=4)
+        self.assertAlmostEqual(7551.81 * math.exp((0.04843 - 0.012) * t), 9411.8, places=1)
+        s = 0.1771 * math.sqrt(t)
+        self.assertAlmostEqual(s, 0.435, places=3)
+        m = (0.04843 - 0.012 - 0.1771 ** 2 / 2) * t
+        self.assertEqual([round(7551.81 * math.exp(m + k * s)) for k in (-1, 1, -2, 2)], [5539, 13231, 3584, 20449])
+        self.assertEqual(round(7551.81 * math.exp(m)), 8561)
