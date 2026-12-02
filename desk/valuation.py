@@ -334,17 +334,21 @@ def calibrate(conn, inputs, upto):
     takes its bank's spread and is solved for the volatility that matches its
     estimated value, keeping the gap to the market's volatility. A note is
     solved again only when its spread changes (as more of its bank's notes
-    trade). Returns problems, one line per note."""
+    trade) or its estimated value does. Returns problems, one line per note."""
     db.run(conn, "delete from note_calibrations where model is distinct from %s", (MODEL,))
     traded = [n for n in inputs.notes.values() if n["trade_date"] <= upto]
     spreads, own_spread, problems = issuer_spreads(conn, inputs, traded)
-    done = dict(db.rows(conn, "select note_id, spread from note_calibrations"))
+    done = {nid: (sp, ev) for nid, sp, ev in
+            db.rows(conn, "select note_id, spread, estimated_value from note_calibrations")}
     for n in sorted(traded, key=lambda n: n["trade_date"]):
         nid = n["note_id"]
         anchor = nid in own_spread
         insured = bool(n.get("fdic_insured"))
         spread = INSURED_SPREAD if insured else own_spread[nid] if anchor else spreads[n["issuer_id"]]
-        if nid in done and abs(float(done[nid]) - spread) < 1e-7:
+        ev_now = inputs.estimates.get(n["cusip"])
+        if (nid in done and abs(float(done[nid][0]) - spread) < 1e-7
+                and (None if done[nid][1] is None else float(done[nid][1])) == ev_now):
+            # Solved before with the same spread and the same estimated value.
             continue
         db.run(conn, "delete from note_calibrations where note_id = %s", (nid,))
         mkt, why = inputs.market(n, n["trade_date"], n["initial_level"])

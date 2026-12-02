@@ -1043,8 +1043,6 @@ latest night) or `price --all`.
 - A model value is not a price anyone will pay: a dealer's bid is usually lower.
 - Barclays' 06749E748 pays on the average of five closes (November 20–27,
   2029); it's valued as if on the middle one, November 23.
-- One note, 06749LZG4, has no estimated value: its `source_url` points to a
-  filing for a different CUSIP. It uses the market's volatility until fixed.
 
 ## Filling in history (`backfill`)
 
