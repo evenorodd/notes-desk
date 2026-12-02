@@ -82,11 +82,13 @@ def main(argv=None):
     s.add_argument("cusip")
     s.add_argument("date", nargs="?", type=_date, help="the night (default: the latest priced)")
     s = sub.add_parser("pricing-setup", help="first time: history, rates, then model values for every night",
-                       description="Downloads a year of price history before the first trade date and the "
-                                   "Treasury rates since then, then prices every night that has run. Run it "
-                                   "once; after that, nightly and catch-up price each night themselves.")
-    s.add_argument("--history-year", type=int, help="the year of history to download (default: the year "
-                                                    "before the first trade date)")
+                       description="Downloads the price history before the nightly price files (back three "
+                                   "years before the first trade date, for long-run volatility), the Treasury "
+                                   "rates since the first trade date and ten years of volatility indexes, then "
+                                   "prices every night that has run. Run it once, after backfill; after that, "
+                                   "nightly and catch-up price each night themselves.")
+    s.add_argument("--history-year", type=int, help="the first year of history to download (default: three "
+                                                    "years before the first trade date)")
 
     sub.add_parser("catch-up", help="fetch and run every trading night since the last successful run (for schedules)",
                    description="Downloads the closes since the last night that ran successfully and runs each "

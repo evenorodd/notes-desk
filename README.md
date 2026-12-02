@@ -367,6 +367,18 @@ first `docker compose up` does both of these for you.
 To bring the history up to today, run `python3 notes_desk.py catch-up`: it
 downloads and runs every trading day since the last one in `feeds/`.
 
+**Starting with no price files at all** (an empty `feeds/` folder), download
+everything instead:
+
+```bash
+python3 notes_desk.py setup
+python3 notes_desk.py backfill 2026-01-02     # download each trading day's closes since then, and run each night
+python3 notes_desk.py pricing-setup           # download earlier closes, rates and volatility indexes, then price every night
+```
+
+The downloads take a few minutes and leave the same files in `feeds/` that the
+repo ships with.
+
 ### Each later day
 
 After the market closes (closes are final from 4:20 pm New York time):

@@ -516,27 +516,34 @@ def price_command(run_date=None, all_nights=False):
 
 
 def setup_inputs(history_year=None):
-    """`pricing-setup`: a year of history before the book, the Treasury rates
-    for every year since, then values every night that has run."""
+    """`pricing-setup`: the price history before the nightly price files (for
+    volatility on early trade dates, and each stock's long-run level), the
+    Treasury rates since the first trade date, ten years of volatility
+    indexes, then values every night that has run."""
     from . import market_today
     from .rates import fetch_history, fetch_rates, fetch_vols
     conn = db.connect()
     try:
         first = db.scalar(conn, "select min(trade_date) from notes")
+        first_night = db.scalar(conn, "select min(run_date) from note_daily_status")
     finally:
         conn.close()
     if first is None:
         raise DeskError("No notes in the database yet. Run setup first.")
-    year = history_year or first.year - 1
-    back = list(range(year - LONG_RUN_YEARS[1] + 1, year + 1))
-    print(f"1. Price history for {back[0]}-{back[-1]} (volatility needs a year of closes before {first}, "
-          f"and the long-run level {LONG_RUN_YEARS[1]} years) ...", flush=True)
+    today = market_today()
+    first_night = first_night or today
+    # Closes before the nightly files begin, back far enough for a long-run
+    # level on the earliest trade date.
+    start = history_year or min(first.year, first_night.year) - LONG_RUN_YEARS[1]
+    back = list(range(start, first_night.year))
+    print(f"1. Price history for {back[0]}-{back[-1]} (volatility needs closes before each trade date, "
+          f"back {LONG_RUN_YEARS[1]} years for the long-run level) ...", flush=True)
     for y in back:
         fetch_history(y)
-    years = list(range(year, market_today().year + 1))
+    years = list(range(min(first.year, first_night.year), today.year + 1))
     print(f"\n2. Treasury rates for {', '.join(map(str, years))} ...", flush=True)
     fetch_rates(years)
-    vol_years = list(range(market_today().year - LONG_RUN_YEARS[0], market_today().year + 1))
+    vol_years = list(range(today.year - LONG_RUN_YEARS[0], today.year + 1))
     print(f"\n3. Volatility indexes (VIX, VXN, RVX, VXD, VIX3M) for {vol_years[0]}-{vol_years[-1]} ...", flush=True)
     fetch_vols(vol_years)
     print("\n4. Model values for every night that has run ...", flush=True)
