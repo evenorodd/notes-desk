@@ -17,7 +17,22 @@ folders, commands, tables and reports, with a diagram.
 
 The easiest way to run it: nothing to install but Docker.
 
-1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and start it.
+1. Install Docker and start it:
+   - **Windows or Mac:** install [Docker Desktop](https://www.docker.com/products/docker-desktop/)
+     and open it.
+   - **Linux:** install Docker Engine for your distribution
+     ([docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
+     including its Compose plugin. Docker Desktop also runs on Linux, but isn't
+     needed. Then, once, let your account use Docker without `sudo`, and start
+     Docker now and at every boot:
+     ```bash
+     sudo groupadd -f docker
+     sudo usermod -aG docker $USER
+     sudo systemctl enable --now docker
+     ```
+     Log out and back in (group membership is read at login), then check with
+     `docker ps`: an empty table means it works; "permission denied" means the
+     group isn't active yet.
 2. Get the code (see [Getting and updating the code](#getting-and-updating-the-code)
    for Git on Windows, Mac and Linux), then start it from the project folder:
    ```bash
@@ -45,7 +60,7 @@ appear in your `reports/` and `feeds/` folders as usual. The app starts again
 by itself whenever Docker does (after a reboot, say), unless you stopped it
 with `docker compose down`.
 
-**Each trading night** (after 4:20 pm New York time), with Docker Desktop
+**Each trading night** (after 4:20 pm New York time), with Docker
 running, open a terminal in the project folder (on Windows: type `powershell`
 in File Explorer's address bar there) and run:
 
@@ -130,7 +145,7 @@ quicker. On the GitHub page, click **Code → Download ZIP**, then:
 | Unzip | Right-click the ZIP in Downloads → **Extract All** | Safari usually unzips it for you; otherwise double-click it |
 | Open a terminal in the folder | Open the `notes-desk-main` folder, type `powershell` in the address bar, press Enter | Open **Terminal**, type `cd ` (with a space), drag the `notes-desk-main` folder onto the window, press Enter |
 
-Then, with Docker Desktop running, the same commands on both:
+Then, with Docker running, the same commands on both:
 
 ```
 docker compose up --build -d
