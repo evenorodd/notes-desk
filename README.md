@@ -17,22 +17,20 @@ folders, commands, tables and reports, with a diagram.
 
 The easiest way to run it: nothing to install but Docker.
 
-1. Install Docker and start it:
+1. Install Docker and start it.
    - **Windows or Mac:** install [Docker Desktop](https://www.docker.com/products/docker-desktop/)
      and open it.
-   - **Linux:** install Docker Engine for your distribution
-     ([docs.docker.com/engine/install](https://docs.docker.com/engine/install/)),
-     including its Compose plugin. Docker Desktop also runs on Linux, but isn't
-     needed. Then, once, let your account use Docker without `sudo`, and start
-     Docker now and at every boot:
+   - **Linux:** install Docker Engine, following
+     [Docker's install guide](https://docs.docker.com/engine/install/) for your
+     distribution (Fedora, Ubuntu and so on). Then run these three commands once:
      ```bash
-     sudo groupadd -f docker
-     sudo usermod -aG docker $USER
-     sudo systemctl enable --now docker
+     sudo groupadd -f docker               # create the "docker" group, if it doesn't exist
+     sudo usermod -aG docker $USER         # add yourself to it, so docker works without sudo
+     sudo systemctl enable --now docker    # start Docker now, and every time the computer starts
      ```
-     Log out and back in (group membership is read at login), then check with
-     `docker ps`: an empty table means it works; "permission denied" means the
-     group isn't active yet.
+     Log out and log back in, so the group change takes effect. To check, run
+     `docker ps`. It should print an empty table. If it says "permission
+     denied", you haven't logged out and back in yet.
 2. Get the code (see [Getting and updating the code](#getting-and-updating-the-code)
    for Git on Windows, Mac and Linux), then start it from the project folder:
    ```bash
