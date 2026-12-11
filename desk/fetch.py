@@ -15,6 +15,7 @@ import json
 import os
 import urllib.error
 import urllib.parse
+import http.client
 import urllib.request
 from collections import Counter
 from decimal import Decimal
@@ -174,6 +175,9 @@ def daily_closes(symbol, start=None, end=None, code=None):
             raise ValueError(f"HTTP {e.code} from the price feed")
     except urllib.error.URLError as e:
         raise ValueError(f"couldn't reach the price feed ({e.reason})")
+    except (TimeoutError, OSError, http.client.HTTPException, json.JSONDecodeError) as e:
+        # A server that connects but then stalls raises these, not URLError.
+        raise ValueError(f"the price feed stalled or broke off ({e or type(e).__name__})")
     closes = parse_chart(data)
     if code:
         record_splits(code, parse_splits(data))

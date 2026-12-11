@@ -95,7 +95,7 @@ The two notes, from their filings (`real_notes/notes.csv` and
 Using 61781DH43 on September 16, 2026.
 
 **Today's level: 17.71%,** the VIX's close that day (`feeds/vols_2026.csv`,
-from FRED). But the VIX only looks 30 days ahead, and this note lasts six
+from Cboe). But the VIX only looks 30 days ahead, and this note lasts six
 years. Volatility comes in bursts that die away: when it's high, the market
 expects it to drift back down to its usual level, and when it's low, back up.
 So for a six-year note, what matters is the *average* over the six years.

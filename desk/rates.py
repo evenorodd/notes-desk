@@ -17,6 +17,7 @@ import datetime
 import io
 import os
 import re
+import http.client
 import urllib.error
 import urllib.request
 
@@ -34,15 +35,15 @@ FRED_URL = os.environ.get(
     + "&cosd={year}-01-01&coed={year}-12-31")
 RATE_COLUMNS = ["rate_date", "tenor_years", "yield"]
 
-# The option market's own volatility for the four indexes (Cboe's VIX, VXN,
-# RVX and VXD: 30-day, at the money), daily on FRED.
-# The 30-day volatility indexes for the four indexes, plus the S&P 500's
-# 3-month one (VIX3M, FRED's VXVCLS), which sets how fast volatility fades.
-FRED_VOL_SERIES = {"VIXCLS": "SPX", "VXNCLS": "NDX", "RVXCLS": "RTY", "VXDCLS": "INDU", "VXVCLS": "SPX_3M"}
-FRED_VOL_URL = os.environ.get(
+# The option market's own volatility for the four indexes (VIX, VXN, RVX and
+# VXD: 30-day, at the money), plus the S&P 500's 3-month one (VIX3M), which
+# sets how fast volatility fades. Straight from Cboe, which calculates them:
+# one CSV per index with its whole daily history. (FRED has the same numbers,
+# but its chart download refuses scripts.)
+CBOE_VOL_INDEXES = {"VIX": "SPX", "VXN": "NDX", "RVX": "RTY", "VXD": "INDU", "VIX3M": "SPX_3M"}
+CBOE_VOL_URL = os.environ.get(
     "NOTES_DESK_VOLS_URL",
-    "https://fred.stlouisfed.org/graph/fredgraph.csv?id=" + ",".join(FRED_VOL_SERIES)
-    + "&cosd={year}-01-01&coed={year}-12-31")
+    "https://cdn-api.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv")
 VOL_COLUMNS = ["vol_date", "index_code", "vol"]
 
 
@@ -55,6 +56,9 @@ def _get(url):
         raise ValueError(f"HTTP {e.code}")
     except urllib.error.URLError as e:
         raise ValueError(f"couldn't connect ({e.reason})")
+    except (TimeoutError, OSError, http.client.HTTPException) as e:
+        # A server that connects but then stalls raises these, not URLError.
+        raise ValueError(f"the download stalled or broke off ({e or type(e).__name__})")
 
 
 def _date(text):
@@ -140,14 +144,39 @@ def fetch_rates(years, quiet=False):
             print(f"{path.name}: {days} days of Treasury rates (from {source}, latest {rows[-1][0]})")
 
 
-def fetch_vols(years, quiet=False):
-    """VIX, VXN, RVX, VXD and VIX3M for each year into feeds/vols_YEAR.csv (replacing it)."""
-    for year in years:
+def parse_cboe(text, code):
+    """[(date, code, close as a decimal)] from one of Cboe's daily history
+    files (DATE,OPEN,HIGH,LOW,CLOSE, dates as MM/DD/YYYY)."""
+    rows = list(csv.reader(io.StringIO(text)))
+    head = [h.strip().upper() for h in rows[0]] if rows else []
+    if "DATE" not in head or "CLOSE" not in head:
+        raise ValueError("not Cboe's daily history format")
+    i_date, i_close = head.index("DATE"), head.index("CLOSE")
+    out = {}
+    for r in rows[1:]:
+        if len(r) <= max(i_date, i_close) or not r[i_date].strip():
+            continue
         try:
-            rows = parse_fred(_get(FRED_VOL_URL.format(year=year)), FRED_VOL_SERIES)
+            close = float(r[i_close])
+        except ValueError:
+            continue
+        if close > 0:
+            out[_date(r[i_date])] = round(close / 100, 6)   # a repeated date: the later row wins
+    return [(d, code, v) for d, v in sorted(out.items())]
+
+
+def fetch_vols(years, quiet=False):
+    """VIX, VXN, RVX, VXD and VIX3M for each year into feeds/vols_YEAR.csv
+    (replacing it). Each Cboe file has every year, so each index is downloaded
+    once. If any index fails, no file is replaced, so nothing on file is lost."""
+    every = []
+    for symbol, code in CBOE_VOL_INDEXES.items():
+        try:
+            every += parse_cboe(_get(CBOE_VOL_URL.format(symbol=symbol)), code)
         except ValueError as e:
-            raise DeskError(f"Couldn't download the volatility indexes for {year}: {e}")
-        rows = [r for r in rows if r[0].year == year]   # FRED may send its whole history
+            raise DeskError(f"Couldn't download the volatility index {symbol} from Cboe: {e}")
+    for year in years:
+        rows = [r for r in every if r[0].year == year]
         if not rows:
             raise DeskError(f"No volatility index values for {year} in the download.")
         rows.sort()

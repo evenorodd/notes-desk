@@ -450,11 +450,26 @@ class IssuerCalibration(unittest.TestCase):
         self.assertGreater(P.ewma_vol(series), P.realized_vol(series) + 0.10)
 
     def test_volatility_index_file(self):
-        from desk.rates import FRED_VOL_SERIES, parse_fred
-        rows = parse_fred("observation_date,VIXCLS,VXNCLS,RVXCLS,VXDCLS,VXVCLS\n2026-11-25,16.20,21.05,.,22.72,18.40\n",
-                          FRED_VOL_SERIES)
-        d = datetime.date(2026, 11, 25)
-        self.assertEqual(rows, [(d, "SPX", 0.162), (d, "NDX", 0.2105), (d, "INDU", 0.2272), (d, "SPX_3M", 0.184)])
+        from desk.rates import parse_cboe
+        text = ("DATE,OPEN,HIGH,LOW,CLOSE\n"
+                "12/09/2026,22.710000,23.330000,20.470000,20.730000\n"
+                "12/10/2026,21.700000,26.530000,19.890000,26.230000\n"
+                "12/11/2026,,,,\n")
+        self.assertEqual(parse_cboe(text, "SPX"), [(datetime.date(2026, 12, 9), "SPX", 0.2073),
+                                                   (datetime.date(2026, 12, 10), "SPX", 0.2623)])
+        with self.assertRaises(ValueError):
+            parse_cboe("observation_date,VIXCLS\n2026-12-10,26.23\n", "SPX")
+
+    def test_stalled_download_is_a_handled_error(self):
+        import urllib.request
+        from unittest import mock
+        from desk import rates
+
+        def stall(*a, **k):
+            raise TimeoutError("The read operation timed out")
+        with mock.patch.object(urllib.request, "urlopen", stall):
+            with self.assertRaises(ValueError):
+                rates._get("https://example.invalid/")
 
 
 if __name__ == "__main__":

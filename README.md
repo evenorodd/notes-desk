@@ -436,7 +436,7 @@ what it got:
   `^RUT` (the index, not the futures), INDU (the Dow) is `^DJI`. Stocks use
   their ticker. If you add notes on another index, add its Yahoo symbol to
   `YAHOO_SYMBOLS` at the top of `desk/fetch.py`, and, if Cboe publishes a
-  volatility index for it on FRED, add that to `FRED_VOL_SERIES` in
+  volatility index for it, add that to `CBOE_VOL_INDEXES` in
   `desk/rates.py` and the index to `INDEXES` in `desk/valuation.py` (otherwise
   its volatility comes from its recent prices, like a stock's).
 - **Anything it can't get is left blank** and listed, so you can type it in.
@@ -987,7 +987,7 @@ like bank credit, and volatilities you can compare with the market's.
 
 1. **Today's.** Indexes: the option market's own for the next 30 days: VIX for
    the S&P 500, VXN for the Nasdaq-100, RVX for the Russell 2000, VXD for the
-   Dow (Cboe, from FRED). Single stocks: their own daily moves over the past
+   Dow (from Cboe). Single stocks: their own daily moves over the past
    year, with recent weeks weighted most (an exponentially weighted average; a
    weight of 0.97 on the day before, so about a month's half-life), so a calm
    year followed by a wild month counts as wild.
@@ -1002,7 +1002,7 @@ like bank credit, and volatilities you can compare with the market's.
    The **long-run level** is the volatility index's average (in variance) over
    the last 10 years on file, or a stock's own volatility over the last 3 years
    of closes. The **half-life** is fitted: the VIX looks 30 days ahead and the
-   VIX3M three months ahead (both from FRED), and the half-life is the one that
+   VIX3M three months ahead (both from Cboe), and the half-life is the one that
    best turns one into the other on every day both are on file
    (`fit_half_life`). Without the VIX3M it's 61 days. A 30-day index is already
    an average over its 30 days, so it's first scaled back to "today" by the same
@@ -1029,7 +1029,7 @@ marked **check**, with the reason on its page.
 |---|---|---|
 | `feeds/rates_YEAR.csv` | Treasury par yields, every maturity, every day | US Treasury (FRED as a fallback): `fetch-rates` |
 | `feeds/history_YEAR.csv` | Closes before the book starts: a year for volatility on early trade dates, three for each stock's long-run level | Yahoo: `fetch-history` |
-| `feeds/vols_YEAR.csv` | VIX, VXN, RVX, VXD and VIX3M, every day, for ten years (the long-run level) | FRED: `fetch-vols` |
+| `feeds/vols_YEAR.csv` | VIX, VXN, RVX, VXD and VIX3M, every day, for ten years (the long-run level) | Cboe: `fetch-vols` |
 | `real_notes/dividend_yields.csv` | Expected dividend yield per underlier | Approximate; edit as needed |
 | `real_notes/estimated_values.csv` | The issuer's estimated value on each trade date | Each note's 424B2 filing |
 
